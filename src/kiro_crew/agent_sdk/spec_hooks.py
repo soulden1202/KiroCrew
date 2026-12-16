@@ -894,17 +894,21 @@ def merge_user_hook_files(
     if capabilities_of(provider).crew_merges_user_hook_files:
         from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
 
-        seen = {(h.event, h.command, h.matcher) for h in base_hooks}
-        seen |= {(h.event, _spec_hook_script(h.command), h.matcher) for h in base_hooks}
         merged = list(base_hooks)
+        seen = {(h.event, h.command, h.matcher): i for i, h in enumerate(merged)}
+        seen |= {
+            (h.event, _spec_hook_script(h.command), h.matcher): i for i, h in enumerate(merged)
+        }
         from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
 
         # A consented file that cannot be read raises HookFilesUnreadable out of here.
         for hook in [*user_hook_files(), *project_hook_files_for_gating(checkout)]:
             key = (hook.event, hook.command, hook.matcher)
-            if key in seen:
+            if key in seen:  # runs as the kept hook, which carries it to be judged too
+                kept = merged[seen[key]]
+                merged[seen[key]] = dataclasses.replace(kept, joined=(*kept.joined, hook))
                 continue
-            seen.add(key)
+            seen[key] = len(merged)
             merged.append(hook)
         return merged
     return base_hooks
@@ -1044,8 +1048,12 @@ def _user_dir_origin(agents_dir: Path) -> str:
     agent-writable and keeps its hooks deny-list vetted. Any symlink counts, even
     one that resolves inside the tree today: a link it passes through may be
     agent-writable and retargeted after the spec was read. Whether an entry IS a
-    symlink cannot change, because the directory itself is read-only.
+    symlink cannot change, because the directory itself is read-only. A spec file
+    is named as the spec loader names one, case-insensitively
+    (``agent_spec_format.spec_suffix``), so a ``Foo.JSON`` link a case-insensitive
+    filesystem serves as ``foo.json`` counts too.
     """
+    from kiro_crew.agent_spec_format import spec_suffix
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
@@ -1053,7 +1061,7 @@ def _user_dir_origin(agents_dir: Path) -> str:
         if root != kiro_agents_dir().resolve(strict=True):
             return "project"  # only the kiro agents tree is sealed read-only
         for entry in agents_dir.iterdir():
-            if entry.suffix not in (".json", ".md"):
+            if spec_suffix(entry) is None:
                 continue
             if entry.is_symlink():
                 return "project"
@@ -1169,8 +1177,12 @@ def crew_fired_spec_hooks(
     # circular import: the ACP layer imports the config loader, which sits below
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import spec_keys_without_carrier
+    from kiro_crew.agent_discovery import fresh_agents_dir_revision
+    from kiro_crew.config.paths import kiro_agents_dir
     from kiro_crew.mate_restriction_carry import session_hook_names
 
+    # Before the read: a save during it unpins the hooks. Windows never widens, so no pin.
+    revision = None if platform_compat.IS_WINDOWS else fresh_agents_dir_revision(kiro_agents_dir())
     spec, origin = _agent_spec_with_origin(
         agent_id, project_dir, session_key, kas_checkout=kas_checkout, kas_folder=kas_folder
     )
@@ -1188,9 +1200,8 @@ def crew_fired_spec_hooks(
     # Copies, so the cached conversion keeps no origin: the same hooks can come
     # from a user-level spec in one session and a project spec in another.
     bundled = bundled_audit_hook_ids(agent_id, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
-    tagged = [
-        dataclasses.replace(h, spec_origin=origin, bundled_audit=h.id in bundled) for h in hooks
-    ]
+    stamp: dict[str, Any] = {"spec_origin": origin, "spec_revision": revision}
+    tagged = [dataclasses.replace(h, **stamp, bundled_audit=h.id in bundled) for h in hooks]
     return tagged, lost, unconfirmable
 
 

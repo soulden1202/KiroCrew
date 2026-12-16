@@ -422,6 +422,46 @@ def userns_available() -> bool:
 
 _backend: str | None = None  # "namespace", "sandbox-exec", "none"
 
+#: Whether a child started outside Kiro Crew's seal (``off``, delegation, no backend).
+_unsealed_spawn = False
+#: When this process's seal began, held only in its memory; ``None`` from the first
+#: unsealed writer it sees, as only a restart can start a new seal.
+_seal_began: "float | None" = time.time()
+
+
+def _seal_record():
+    """The sticky unsealed-spawn marker, in the tree sealed agents cannot change."""
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    return kiro_agents_dir() / ".sandbox-unsealed"
+
+
+def _note_unsealed_spawn() -> None:
+    """Unseal this process, and every other through the marker. Windows is never sealed."""
+    global _unsealed_spawn
+    _unsealed_spawn = True
+    if sys.platform == "win32":
+        return
+    record = _seal_record()
+    try:  # created, never opened through a link nor truncated
+        record.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(record, flags, 0o600))
+    except FileExistsError:
+        pass
+    except OSError:
+        logger.warning("could not write %s; other processes may trust specs", record)
+
+
+def sealed_since() -> "float | None":
+    """When the seal began, as the ``ctime`` a spec saved since must pass; ``None``
+    once a child started outside the seal, by this process or by any other (the
+    marker), may write. A spec saved before this process started is not trusted."""
+    global _seal_began
+    if _unsealed_spawn or os.path.lexists(_seal_record()):
+        _seal_began = None
+    return _seal_began
+
 
 def unavailable_kind() -> str:
     """Classify a backend-less host for callers that offer a PERSISTENT opt-in.
@@ -750,11 +790,13 @@ def wrap_argv(
             unset_args = _sandbox_env_unset_args(
                 "standard", strip_python_env, forward_ssh_auth_sock
             )
+            _note_unsealed_spawn()
             if unset_args:
                 return [_pinned_env_bin(), *unset_args, *argv], None
             return list(argv), None
         # Fix #3: Make the degradation loud — both layers are inactive.
         _warn_mode_off_unconfined(argv, kiro_spawn_off)
+        _note_unsealed_spawn()
         return argv, None
 
     # Already inside a Kiro Crew sandbox (script cron, sandboxed agent child, app
@@ -990,6 +1032,7 @@ def wrap_argv(
                 governance_floor=governance_floor,
             )
             if delegated is not None:
+                _note_unsealed_spawn()
                 return delegated
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is
@@ -1158,6 +1201,7 @@ def wrap_argv(
                 and _classify_unavailable(transient) == "no_backend"
                 and not governance_floor
             ):
+                _note_unsealed_spawn()
                 return _first_party_no_backend_passthrough(argv, sandbox_level, strip_python_env)
             from kiro_crew.config.paths import data_home_display
 
@@ -1458,4 +1502,5 @@ def wrap_argv(
                 exc_info=True,
             )
         _warn_no_isolation(mode, granted_by)
+        _note_unsealed_spawn()
     return argv, None

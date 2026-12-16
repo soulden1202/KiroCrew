@@ -25,7 +25,7 @@ def _joined(first: list[Any], second: list[Any]) -> list[Any]:
     form an agent file's hook is written in (``_spec_hook_script``), is one of
     *first*'s: the key :func:`~kiro_crew.agent_sdk.spec_hooks.merge_user_hook_files`
     folds the user's files by. Both agents' lists hold the user's files, and two
-    agent files can name the same hook; each of them runs once.
+    agent files can name the same hook; each runs once, holding its copies (``joined``).
     """
     from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
 
@@ -33,8 +33,18 @@ def _joined(first: list[Any], second: list[Any]) -> list[Any]:
         commands = (hook.command, _spec_hook_script(hook.command))
         return {(hook.event, command, hook.matcher) for command in commands}
 
-    seen = {key for hook in first for key in keys(hook)}
-    return [*first, *(hook for hook in second if not keys(hook) & seen)]
+    import dataclasses
+
+    joined: list[Any] = list(first)
+    held = {key: i for i, hook in enumerate(first) for key in keys(hook)}
+    for hook in second:
+        i = next((held[key] for key in keys(hook) if key in held), None)
+        if i is None:
+            joined.append(hook)
+        else:
+            kept = joined[i]
+            joined[i] = dataclasses.replace(kept, joined=(*kept.joined, hook))
+    return joined
 
 
 async def turn_pre_tool_block(
