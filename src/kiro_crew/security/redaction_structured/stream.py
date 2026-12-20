@@ -42,16 +42,18 @@ are sent as they come, so every hold stays bounded by its unit.
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import replace
 
 import kiro_crew.security.redaction as redaction
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
-from .charsets import B64STD, run_end
+from .charsets import B64STD, BACKSLASHES_MAX, open_json_escape, run_end
 from .encoded import RUN_CHARS
 from .engine import render, resolve, scan
 from .headers import _BLANKS, cookie_look_behind
 from .model import SECRET, TAG, TAIL_ALL, TAIL_B64RUN, TAIL_ENCRUN, TAIL_LINE, Hit, Span
+from .readings import json_reading
 from .table import TABLE
 
 # Look-behind kept from committed text: covers the pairing window (300 + 40 + 21),
@@ -78,19 +80,35 @@ _LONG_RUNS = (" " * (RUN_KEEP + 1), "\n" * (RUN_KEEP + 1))
 _SEPARATORS = _BLANKS + "\r\n"
 
 
-def discard(tail: str, pad: int, chunk: str) -> tuple[int, int, bool]:
+def discard(tail: str, pad: int, chunk: str, behind: str = "") -> tuple[int, int, bool]:
     """``(dropped, pad, done)`` for a replaced unit's continuation in ``chunk``.
 
     ``tail`` is :data:`~.model.TAIL_ALL` (the unit runs to the end of the text: drop
     everything), :data:`~.model.TAIL_LINE` (drop up to the line's CR or LF, which
     stays) or a run tail (drop the rest of the run and at most two ``=`` after it).
-    ``pad`` counts the ``=`` already dropped.
+    ``pad`` counts the ``=`` already dropped. With a backslash in ``chunk``, a run is
+    dropped as its JSON strings decode after *behind* (the text let go before it), as
+    the whole text reads the run on through ``\\u002B`` or ``\\/``
+    (:func:`.readings.json_reading`); the drop never ends inside an escape, and an end
+    of ``chunk`` that may still become one is not dropped.
     """
     if tail == TAIL_ALL:
         return len(chunk), pad, False
     if tail == TAIL_LINE:
         i = next((k for k, ch in enumerate(chunk) if ch in "\r\n"), len(chunk))
         return i, pad, i < len(chunk)
+    if "\\" not in chunk:
+        return _drop_run(tail, pad, chunk)
+    behind = behind[-2 * BACKSLASHES_MAX :]
+    view, to_text, struck = json_reading(behind + chunk)
+    first = bisect.bisect_left(range(len(view)), len(behind), key=to_text)
+    i, pad, done = _drop_run(tail, pad, view[first:])
+    end = to_text(first + i - 1) + 1 - len(behind) if i else 0
+    return end, pad, done and end != open_json_escape(chunk)
+
+
+def _drop_run(tail: str, pad: int, chunk: str) -> tuple[int, int, bool]:
+    """:func:`discard` of a run tail in *chunk* as written."""
     i = 0
     if pad == 0:
         i = len(chunk) - len(chunk.lstrip(_RUN_TAILS[tail]))
@@ -244,6 +262,9 @@ class StreamRedactor:
         self._armour_from = 0
         # The end of the line a line drop has dropped so far (:func:`line_tail`).
         self._seen = ""
+        # The end of a chunk a drop has not dropped yet: it may still become a JSON
+        # string escape, so it is read again in front of the next chunk (:func:`discard`).
+        self._rest = ""
 
     @property
     def spans(self) -> list[Span]:
@@ -266,9 +287,17 @@ class StreamRedactor:
         if self._closed:
             return ""
         self._closed = True
-        if self._mode:
+        if self._mode in _RUN_TAILS:
+            # At the end of input what a run drop held back cannot become an escape that
+            # extends the run: it is text after the run, sent on as the whole text keeps it.
             self._close_open_span(self._pos)
-            self._mode = ""
+            self._mode, self._pending, self._rest = "", self._rest, ""
+            if not self._pending:
+                return ""
+        elif self._mode:
+            # A line drop's held end is on the line it drops.
+            self._close_open_span(self._pos + len(self._rest))
+            self._mode, self._rest = "", ""
             return ""
         return self._commit(final=True)
 
@@ -276,11 +305,14 @@ class StreamRedactor:
 
     def _discard(self, chunk: str) -> str:
         """Drop input belonging to a unit already replaced; return what follows it."""
-        i, self._pad, done = discard(self._mode, self._pad, chunk)
+        chunk, self._rest = self._rest + chunk, ""
+        i, self._pad, done = discard(self._mode, self._pad, chunk, self._ctx)
         if self._mode == TAIL_LINE:
             self._mode, self._seen = line_tail(self._seen, chunk[:i])
             if self._mode == TAIL_ALL:
                 i, done = len(chunk), False
+        if not done:
+            self._rest = chunk[i:]
         self._pos += i
         if self._mode != TAIL_ALL:
             self._left(chunk[:i], self._mode)
@@ -370,10 +402,15 @@ class StreamRedactor:
         self._open_span = (tail_hit.start + offset, tail_hit.rule_id, tail_hit.tier)
         self._mode = tail
         self._pad = 0
+        end = len(window)
         if self._mode != TAIL_ALL:
-            # The window ends inside the run: no padding has been read yet.
+            # The window ends inside the run: no padding has been read yet. An end that may
+            # still become a JSON string escape is kept for the drop, which reads it whole
+            # with the next chunk (``discard``), as the live stream's drop does.
+            end = max(tail_hit.start, open_json_escape(window))
+            self._rest = window[end:]
             self._left(window[base : tail_hit.start])
-            self._left(window[tail_hit.start :], tail)
-        self._pos += len(window) - base
+            self._left(window[tail_hit.start : end], tail)
+        self._pos += end - base
         self._pending = ""
         return out

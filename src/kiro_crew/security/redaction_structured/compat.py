@@ -404,7 +404,9 @@ def credential_plan(
         _load()
         read = _exempting_tokens(_read(text), defer_token_param, token_param_prefixes)
         hits = _secrets_of(read)
-        spans = [(h.start, h.end, _tag(h.rule_id)) for h in hits]
+        spans = [
+            (h.start, h.end, f'"{_tag(h.rule_id)}"' if h.quoted else _tag(h.rule_id)) for h in hits
+        ]
         warnings = [_warning(h.rule_id, h.end - h.start) for h in hits]
         rules = {h.start: (old_rule(h.rule_id), "") for h in hits}
         return spans, warnings, rules

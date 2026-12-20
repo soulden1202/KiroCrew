@@ -60,6 +60,9 @@ class Hit:
     # (a URL parameter is decided from its URL's start); -1 when it is ``start``. A
     # stream keeps this position uncommitted until the hit itself is committed.
     anchor: int = -1
+    # A Secret the decoded reading maps back over a whole unquoted JSON number, a
+    # member's value: its mask is written as a JSON string, so the text still parses.
+    quoted: bool = False
 
     def rank_key(self) -> tuple[int, int, int, str]:
         """Ascending sort key: higher tier, more certain detector, longer span, lower id."""
