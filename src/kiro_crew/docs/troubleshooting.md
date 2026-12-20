@@ -28,7 +28,52 @@ current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-bo
 chat logs (`kiro-chat.log` and the per-process logs under `kiro-chat/`), crash reports,
 `versions.txt` and `manifest.json`, among other files. Every text file in it passes
 through the credential redaction first, and the command prints how many secrets it
-removed. Chat text and personal details such as e-mail addresses are kept, apart
+removed. The bundle also removes these values, which that redaction does not find
+by name:
+
+- a header whose name starts with `X-` and ends in `auth`, `authorization`, `key`,
+  `token`, `secret`, `password` or `signature`, such as `X-Acme-Key`;
+- an `env` or `headers` object written on one line (or one whose name ends in
+  `_headers`, such as `http_headers`), replaced after its `{` to the end of its
+  log entry, the way an MCP server's settings are written;
+- an upper-case variable whose name ends in `_KEY`, `_PASS`, `_PASSWD`,
+  `_PASSWORD`, `_PASSPHRASE`, `_SECRET`, `_TOKEN`, `_CREDENTIAL`, `_CREDENTIALS`
+  or `_AUTH`, such as `ACME_CLIENT_KEY=...` or `os.environ["ACME_CLIENT_KEY"] = ...`
+  (a lower-case field such as `pool_key=` stays as it is);
+- a JSON field named `passphrase` or ending in `_secret`, `_password`, `_passwd`
+  or `_token`;
+- the `key=` URL parameter.
+
+After a quoted name, a value that is one quoted string (not empty, with no quote or
+backslash in it) or one number is replaced on its own, and an unquoted `null`, `true`
+or `false` stays, in two cases: only blanks, commas and closing brackets follow it to
+the line end or the end, and the next line that is not blank does not continue it (a
+line continues it unless, past its blanks, it starts a field, a bracket, a time, a date
+or the line of `=`; a field is a quoted name, also in escaped quotes, then a `:` and a
+blank, the line end or the end, and a line that any other quote starts continues it);
+or the name is a field of the JSON that its line holds from its first `{` or `[` to the
+line end. Any other value is
+replaced to the end of its log entry: up to the next line that starts with a time, a
+date, a `[LEVEL]` tag, a kiro-cli event or the line of `=` that opens a `crash.log`
+report, or to the end of the file. So is a header or token value that the redaction
+already replaced, when only blanks, commas, semicolons or brackets follow it on
+its line and the next line that is not blank is indented and continues it. An `env` or
+`headers` object that starts on a line
+is replaced after its `{` to the end of its log entry; one whose `{` ends its line is
+checked only by its members' names. A `key=` value is replaced, whatever it holds, up to
+the next blank, `"` or escaped `"`, or the end. A value of any other rule
+that is only an unquoted `null`, `true` or `false` is replaced. One that
+the shared redaction reads whole as an identifier, such as an AWS access key ID, stays
+as it is unless it is a URL or a Git object name; inside an object or an entry replaced to
+its end, such an identifier written as a whole quoted string, such as an ARN, stays too.
+A log entry that holds a redacted value can lose the rest of that line or entry in the
+bundle copy, and so can the note you write, which counts as one entry. A file over 4 MiB
+keeps its last 4 MiB from the first line there that starts an entry; a file with no such
+line, such as a crash dump, then keeps only the line that says it was cut. The logs on disk are
+unchanged. A secret written in prose, a value with
+no name in front of it, or one written after its name and a comma, such as
+`setdefault("ACME_TOKEN", ...)` or a `("X-Acme-Key", ...)` pair, can remain.
+Chat text and personal details such as e-mail addresses are kept, apart
 from the paths and names below. Home-directory paths are shortened to `~` (on Windows also where they
 are written with the 8.3 short name, such as `JONATH~1`), your login name becomes
 `<user>` wherever it stands as a word of its own (so a login that is also an
