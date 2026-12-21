@@ -53,8 +53,10 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # then +61 for ``until_pid`` on ``wait``, so a wait on a background build ends when
     # the build exits (5,002 -> 5,063, the row's exact size); then +80 for
     # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
-    # that overrides it (5,063 -> 5,143, the row's exact size).
-    "kirocrew": 5_143,
+    # that overrides it (5,063 -> 5,143, the row's exact size); then +14 for
+    # ``search_chat_history``'s ``window`` argument and its bounds, which searches
+    # the sessions older than the scan window (5,143 -> 5,157, the row's exact size).
+    "kirocrew": 5_157,
     # 1,200 for ``work_brief``, ``work_report`` and ``mcp_server_wait``; then +2,300
     # for ``spawn_run``, the sub-agent tool a worker hands the independent parts of
     # its item to when the engine mounts none of its own (2,165 measured, plus 5% of it: 1,200 -> 3,473, the next 50 up),

@@ -8,18 +8,36 @@ attributes and never becomes a second repository for transcript state.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Container, Iterable
+from collections.abc import Callable, Container, Iterable, Iterator
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Generic, NamedTuple, TypeVar
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger(__name__)
+
+# Set while a search scores an older scan window: what it admits is outside the
+# window the budgets are sized for, so reaching a ceiling then says nothing about
+# the corpus and must not spend the one-shot ceiling warning.
+_quiet_refusals: ContextVar[bool] = ContextVar("history_cache_quiet_refusals", default=False)
+
+
+@contextlib.contextmanager
+def quiet_ceiling_warnings() -> Iterator[None]:
+    """Admissions in this block are refused as usual but never log the ceiling warning."""
+    token = _quiet_refusals.set(True)
+    try:
+        yield
+    finally:
+        _quiet_refusals.reset(token)
+
 
 #: Default upper bound on the number of distinct session keys held in the
 #: in-memory transcript caches. Unbounded ``dict`` caches grow one entry per
@@ -342,9 +360,9 @@ class _SearchTextCache(Generic[_V]):
             if self._max_bytes > 0 and self._bytes + cost > self._max_bytes:
                 self._refused += 1
                 self._refused_since_prune += 1
-                warn = not self._warned
-                self._warned = True
+                warn = not self._warned and not _quiet_refusals.get()
                 if warn:
+                    self._warned = True
                     logger.warning(
                         "search memo %s hit its %d MB ceiling (%d entries, %d "
                         "admitted); sessions past it fall back to re-reading "
