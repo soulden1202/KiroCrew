@@ -15,12 +15,12 @@ reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the res
 from __future__ import annotations
 
 import os
+import stat
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from contextlib import suppress
 from typing import Any
 
 from .paths_resolver import (
@@ -58,6 +58,14 @@ _wsl_fences: set[str] = set()  # process-cache-ok: inert spellings, bounded by t
 #: name, which no listing gave (:func:`_wsl_drive_targets`). No path holds a NUL byte, so only
 #: :func:`_wsl_fence_spellings` spells a path under one.
 _ANY_PROFILE = "\0"
+#: How long an answer of :func:`_wsl_windows_profiles` answers after its /mnt/c/Users listing
+#: returned: the target sets' shortest expiry (``paths_targets._HOME_TARGETS_TTL_SECS``), so a
+#: walk that checks thousands of paths lists the drives once per this time and not once per path.
+_WSL_LISTING_TTL_SECS = 0.1
+#: ``(when its /mnt/c/Users listing returned, the answer)`` of the newest listing a call published.
+_wsl_answered: list[tuple[float, tuple[_Profiles, _Anchors, tuple[str, ...]]] | None] = [None]
+#: Each users folder's last listing (:func:`_profiles_under`), kept for a link that cannot be read.
+_wsl_listed: dict[str, _Profiles] = {}
 
 
 def _wsl_windows_profiles() -> tuple[_Profiles, _Anchors, tuple[str, ...]]:
@@ -79,20 +87,34 @@ def _wsl_windows_profiles() -> tuple[_Profiles, _Anchors, tuple[str, ...]]:
     deadline each time the table records a new device set for its folder, and leaves every
     other folder's answer as it is. The inline gate
     reads the mount table and lists the fixed folder on the calling thread, as it reads
-    ``$HOME``; under a deadline each of those is a resolver-pool job waited for until the
-    resolution deadline. A fixed listing that misses it raises :class:`PathResolutionStalled`,
+    ``$HOME``, or waits for a listing of that folder already in flight; under a deadline (the
+    bounded gate lists in a hop of its own after the roots, under the rebuild budget) the table
+    read is a resolver-pool job and the fixed listing a job on a thread of its own, each waited
+    for until the resolution deadline, and a fixed listing in flight, an inline one included,
+    is waited for instead. So one listing of each
+    folder runs at a time. A fixed listing that misses it raises :class:`PathResolutionStalled`,
     at once for later calls until it returns, as before; a table read that misses it is read
     as a missing table, so the call lists the fixed folder alone, as for a table that cannot
-    be read (:func:`_wsl_users_folders`). Each build of the target set lists the fixed
-    folder again, so a profile created there since the last build joins the next one, and on
-    another drive the first build that takes a listing made after it; a fixed folder that
-    cannot be read gives that build no profile from it.
+    be read (:func:`_wsl_users_folders`). The fixed folder's listing (:func:`_fixed_listed`)
+    gives no profile when it does not exist, recorded as its listing; when it fails otherwise,
+    a timeout included, the profiles of its last listing, or none when there is none.
+
+    An answer answers the calls in the :data:`_WSL_LISTING_TTL_SECS` after its fixed listing
+    returned, and the first call after that lists again; a call whose fixed listing is older
+    than the kept answer's answers with the kept one, so it never puts back a profile's old
+    folder. The target sets key on the answer (``paths_targets._ResolvedRoots``), so a profile
+    created, or a profile link repointed, since an answer re-keys them at the first call that
+    lists the fixed folder after it, and on another drive at the first call that takes a
+    listing made after it.
     """
     # Call-time: sandbox_probe load-imports the sandbox tier lists, which import this package.
     from kiro_crew.sandbox_probe import is_wsl
 
     if not is_wsl():
         return (), (), ()
+    kept = _wsl_answered[0]
+    if kept is not None and time.monotonic() - kept[0] < _WSL_LISTING_TTL_SECS:
+        return kept[1]
     fixed = (_WSL_WINDOWS_USERS, None)
     armed = getattr(_child_budget, "deadline", None)
     deadline = time.monotonic() + _PATH_RESOLVE_REBUILD_TIMEOUT_SECS
@@ -102,7 +124,7 @@ def _wsl_windows_profiles() -> tuple[_Profiles, _Anchors, tuple[str, ...]]:
     else:
         deadline = min(deadline, armed)
         listings = _answered(
-            {_MOUNTINFO: (_wsl_users_folders,), fixed: (_profiles_under, *fixed)}, armed
+            {_MOUNTINFO: (_wsl_users_folders,), fixed: (_fixed_listed, fixed[0])}, armed
         )
         table, listing = listings[_MOUNTINFO], listings[fixed]
         if listing is None:
@@ -111,13 +133,48 @@ def _wsl_windows_profiles() -> tuple[_Profiles, _Anchors, tuple[str, ...]]:
         folders = table.result() if table is not None else dict([fixed])
     added = [folder for folder in folders.items() if folder != fixed]
     answers = _answered({f: (_anchored_under, *f) for f in added}, deadline, carry=True)
-    profiles: _Profiles = ()
-    with suppress(OSError):
-        profiles = listing.result() if listing is not None else _profiles_under(*fixed)
+    stamp, profiles = (listing if listing is not None else _listed_inline(fixed)).result()
     fenced = tuple(folder[0] for folder in added if answers[folder][1])
+    answer = profiles, tuple(a for folder in added for a in answers[folder][0]), fenced
     with _WSL_LISTING_LOCK:
         _wsl_fences.update(u.casefold() for u in fenced)
-    return profiles, tuple(a for folder in added for a in answers[folder][0]), fenced
+        kept = _wsl_answered[0]
+        if kept is not None and kept[0] > stamp:  # a later listing's answer is published
+            return kept[1]
+        _wsl_answered[0] = (stamp, answer)
+    return answer
+
+
+def _listed_inline(fixed: tuple[str, None]) -> Future[Any]:
+    """The fixed folder's :func:`_fixed_listed` for a call with no deadline, finished: the one
+    in flight, waited for, or else one run on the calling thread, which other calls wait for."""
+    job: Future[Any] = Future()
+    with _WSL_LISTING_LOCK:
+        slot = _wsl_listing.get(fixed)
+        if slot is None or slot[0].done():
+            job.set_running_or_notify_cancel()
+            slot = _wsl_listing[fixed] = (job, False, ((), True))
+    if slot[0] is not job:
+        slot[0].exception()  # waits without raising the listing's own error
+        return slot[0]
+    try:
+        job.set_result(_fixed_listed(fixed[0]))
+    except BaseException as exc:  # handed to every waiter, as a pool worker hands it
+        job.set_exception(exc)
+    return job
+
+
+def _fixed_listed(users: str) -> tuple[float, _Profiles]:
+    """When this listing of the fixed users folder returned, and the profiles it gives: none
+    when the folder is missing or not a folder, recorded as that folder's listing; else, when
+    it cannot be read (a timeout included), its last listing's."""
+    try:
+        profiles = _profiles_under(users, None)
+    except (FileNotFoundError, NotADirectoryError):  # no users folder: an empty listing
+        profiles = _wsl_listed[users] = ()
+    except OSError:  # it cannot be read now, or timed out: its last listing
+        profiles = _wsl_listed.get(users, ())
+    return time.monotonic(), profiles
 
 
 def _wsl_fenced_folders() -> frozenset[str]:
@@ -175,7 +232,8 @@ def _answered(
     each key's answer instead (:func:`_folded`), the one before its job while that runs.
 
     *jobs* maps a slot key to ``(function, *args)``, and every job is started before any
-    is waited for: on the resolver pool, or under *carry* on a thread of its own. A key's
+    is waited for: the mount table read on the resolver pool, each listing on a thread of
+    its own, so a listing never queues behind a saturated pool. A key's
     job stays in its slot while it runs, so it is never started twice; one that misses a
     deadline is marked, and later calls do not wait for it. A finished one is started
     afresh, unmarked, or under *carry* marked, so its answer decides while the job runs and
@@ -203,7 +261,9 @@ def _answered(
                 if last is not None:
                     answer = ((_folded(last) if last[0].done() else last[2])[0], True)
             try:
-                job = _started(*call) if carry else path_resolve_executor().submit(*call)
+                job = (
+                    path_resolve_executor().submit(*call) if key == _MOUNTINFO else _started(*call)
+                )
             except RuntimeError:  # no thread can be started
                 if carry:
                     unstarted[key] = answer
@@ -335,29 +395,42 @@ def _profiles_under(users: str, devs: frozenset[int] | None) -> _Profiles:
     """Every folder directly in *users*, a link to one included, and the folder it resolves to.
 
     A failed listing raises. DrvFs reports an NTFS junction as a link, so a profile moved
-    with ``mklink /J`` is a link here. A link that does not reach a folder, or one that
-    cannot be read, is no profile. A link is resolved here once, so the floor resolves its
-    entries under the folder it reaches and not through the link one entry at a time:
-    Windows' own ``All Users`` and ``Default User`` are links, and resolving each entry
-    through them would read the mount once per entry and set ``resolution_differed`` on
-    every build. So a link repointed after a build is seen at the next listing (within the
-    adaptive expiry while the drive answers); changing an entry of ``C:\\Users`` takes Windows
-    administrator rights.
+    with ``mklink /J`` is a link here. A broken link, or one to a file, is no profile; one
+    that reaches a folder but then cannot be resolved also gives its spelling as far as it
+    resolves, or as written when even that cannot be read. A link whose target cannot be read
+    keeps what the last listing of *users* had for it, and the others are listed again;
+    with no earlier listing it is no profile. An entry whose own type cannot be read fails the
+    listing, as a *users* that cannot be read does. A link is resolved here once, so the floor
+    resolves its entries under the folder it reaches and not through the link one entry at
+    a time: Windows' own ``All Users`` and ``Default User`` are links, and resolving each
+    entry through them would read the mount once per entry and set ``resolution_differed``
+    on every build. So a link repointed after a listing is seen at the next listing;
+    changing an entry of ``C:\\Users`` takes Windows administrator rights.
     A *users* on none of the devices *devs* names (another file system over the drive) holds
     no profile.
     """
     if devs is not None and os.stat(users).st_dev not in devs:
         return ()
+    kept = _wsl_listed.get(users, ())
     found: list[tuple[str, str]] = []
     with os.scandir(users) as entries:
         for e in entries:
             if e.is_dir(follow_symlinks=False):
                 found.append((e.path, e.path))
             elif e.is_symlink():
-                try:
-                    # ``os.path.isdir`` follows the link and answers False instead of raising.
-                    if os.path.isdir(e.path):
-                        found.append((e.path, os.path.realpath(e.path)))
-                except (OSError, RecursionError):
+                try:  # ``os.stat`` follows the link and, unlike ``os.path.isdir``, raises
+                    if stat.S_ISDIR(os.stat(e.path).st_mode):
+                        try:
+                            found.append((e.path, os.path.realpath(e.path, strict=True)))
+                        except (OSError, RecursionError):  # a folder: as far as it resolves
+                            try:
+                                found.append((e.path, os.path.realpath(e.path)))
+                            except (OSError, RecursionError):  # or as written
+                                found.append((e.path, e.path))
+                            raise
+                except (FileNotFoundError, NotADirectoryError):  # it reaches no folder
                     continue
-    return tuple(sorted(found))
+                except (OSError, RecursionError):  # it cannot be read now: the last listing's
+                    found.extend(pair for pair in kept if pair[0] == e.path)
+    listed = _wsl_listed[users] = tuple(sorted(set(found)))
+    return listed
