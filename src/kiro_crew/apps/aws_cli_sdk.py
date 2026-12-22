@@ -569,7 +569,7 @@ class AwsCliSDK:
         The one directory :meth:`run` may show the CLI child, while this ``with``
         block is open. Removed on exit. Blocking.
         """
-        from kiro_crew.deploy.transfer_staging import pinned_staging
+        from kiro_crew.deploy.transfer_staging import KEPT_PREFIX, pinned_staging
 
         operation = "aws_cli_staging"
         self._require_grant(operation)
@@ -577,6 +577,7 @@ class AwsCliSDK:
             not isinstance(prefix, str)
             or len(prefix) > MAX_PREFIX_CHARS
             or not all(c.isalnum() or c in "-_" for c in prefix)
+            or prefix.startswith(KEPT_PREFIX)
         ):
             raise self._refuse(operation, INVALID_PREFIX)
         with pinned_staging(prefix) as (path, dir_fd):

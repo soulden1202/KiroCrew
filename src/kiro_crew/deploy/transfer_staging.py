@@ -17,8 +17,8 @@ app has to be installed for core to have one. Nothing here names an app. A snaps
 build and a restore cut theirs here too (``snapshot_scratch``): each holds a copy of the
 data home in the clear, which the mask keeps out of every sandbox's reach. The gateway's
 hourly ``staging.sweep_staging`` removes a directory here once nothing in it has been
-written for six hours, so a call that holds one longer than that without writing to it
-can lose it.
+written for six hours. A directory that may be retained for its owner carries
+:data:`KEPT_PREFIX` from creation and stays until removed by hand when retained.
 
 The mask hides the directory from the sandboxed CLI as well. :func:`cli_window_dirs`
 names a per-call directory in every spelling the masks use for the data home, which is
@@ -34,10 +34,13 @@ import errno
 import os
 import secrets
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kiro_crew import platform_compat
+
+#: The prefix marks a staging directory retained for its owner and never swept.
+KEPT_PREFIX = "kept-"
 
 #: The data-home leaf every staging directory is cut under. Top level rather than under
 #: an app's own directory: a mask covers the leaf, not its ancestors, and an
@@ -126,28 +129,39 @@ def _cut_child(root: platform_compat.PinnedDirectory, prefix: str) -> str:
 
 
 @contextlib.contextmanager
-def pinned_staging(prefix: str) -> Iterator[tuple[Path, int]]:
+def pinned_staging(
+    prefix: str,
+    *,
+    keep: Callable[[], bool] | None = None,
+    on_keep: Callable[[Path], None] | None = None,
+) -> Iterator[tuple[Path, int]]:
     """A private directory under the staging root and its pinned descriptor.
 
-    Yields ``(path, dir_fd)`` for the scope and removes both on exit. The root is
-    pinned first (:func:`_pinned_root`), the directory is created relative to that pin,
-    and it is then opened through the pin, which refuses a link or reparse point at
-    its name, so neither name is resolved twice. On POSIX the descriptor is a
-    resolution root for the caller's own opens; on Windows holding a directory blocks
-    its rename and the rename of every directory above it. The directory is owner-only
-    on both. On exit its descriptor closes before the tree is removed, because on
-    Windows the pin is what would make the removal fail; the root stays pinned until
-    the removal is done.
+    Yields ``(path, dir_fd)`` for the scope and removes both on exit, unless *keep*
+    is given and answers true then. When *keep* is given, the directory carries
+    :data:`KEPT_PREFIX` from creation. A kept directory remains until removed by hand
+    and is passed to *on_keep* without a rename. The root is pinned first
+    (:func:`_pinned_root`), the directory is created relative to that pin, and it is
+    then opened through the pin, which refuses a link or reparse point at its name, so
+    neither name is resolved twice. On POSIX the descriptor is a resolution root for
+    the caller's own opens; on Windows holding a directory blocks its rename and the
+    rename of every directory above it. The directory is owner-only on both. On exit
+    its descriptor closes before the tree is removed, because on Windows the pin is
+    what would make the removal fail; the root stays pinned until the removal is done.
 
-    *prefix* is the first part of the directory's name, so it may not name a path.
+    *prefix* is the first part of the directory's name, so it may not name a path,
+    and it may not start with :data:`KEPT_PREFIX`: the sweep skips that name, so a
+    caller choosing it would leave an orphan nothing ever removes.
     """
     if not isinstance(prefix, str) or os.sep in prefix or "/" in prefix:
         raise ValueError("a staging prefix is a plain name, not a path")
     if os.altsep and os.altsep in prefix:
         raise ValueError("a staging prefix is a plain name, not a path")
+    if prefix.startswith(KEPT_PREFIX):
+        raise ValueError("a staging prefix may not start with the reserved kept prefix")
     root = _pinned_root()
     try:
-        name = _cut_child(root, prefix)
+        name = _cut_child(root, f"{KEPT_PREFIX}{prefix}" if keep is not None else prefix)
         path = Path(root.path) / name
         try:
             child = root.child(name)
@@ -159,7 +173,10 @@ def pinned_staging(prefix: str) -> Iterator[tuple[Path, int]]:
             yield path, child.fileno()
         finally:
             child.close()
-            shutil.rmtree(path, ignore_errors=True)
+            if keep is None or not keep():
+                shutil.rmtree(path, ignore_errors=True)
+            elif on_keep is not None:
+                on_keep(path)
     finally:
         root.close()
 

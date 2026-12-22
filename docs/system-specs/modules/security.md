@@ -376,8 +376,38 @@ redirects the hook. The
 written spelling of a link is dropped only
 when it resolves elsewhere, as a `..` after a link does, since the kernel resolves the `..` after
 the links before it; a relative link (`ln -sr`, stow) keeps it, so its links stay pinned. A hook
-file, or the file a hook link reaches, with a second hard link is logged as well: its other
-name cannot be found to seal, so it stays writable through that name. A chain past the
+file, or the file a hook link reaches, with a second hard link has an other name that cannot be
+found to seal. When the file lies in a hooks folder or a folder a hooks folder link reaches,
+both sealed whole, the hooks folders' scan (`detach_hard_links`) makes it a file of its own
+before the sandbox starts, on Linux only (`sandbox_seals._detach_hard_linked_file`: a copy
+with the same bytes, owner, group, times and extended attributes and the mode without set-id
+bits, set through the copy's descriptor, written in a fresh private directory under the data
+home's `transfer-staging` leaf, which every sandbox masks, then swapped with the name in one
+`renameat2(RENAME_EXCHANGE)`) and logs that; the other name keeps the old file. A copy whose
+access ACLs, extended attributes or inode flags differ from the hook's is not swapped in, and
+no copy is made of a hook with fs-verity or holes; either way the hook keeps today's behaviour.
+The swap is kept only when the name held the file read, with the owner, group, mode, size and
+modification time read, and is left the copy's one name; otherwise it is swapped back.
+An owner, group or mode change that lands during the swap gives the name back. Before the swap
+the change time is compared too, which catches an edit that put the size and modification time
+back, except one within a clock tick of the read on a kernel before multigrain timestamps
+(Linux 6.13). No sandbox can name the copy before it is the hook. A staged copy that carries an
+access ACL is not swapped in, and the hook keeps today's behaviour. A save that lands at the
+name while the copy is swapped in, if it cannot be put back, is moved beside it as
+`<name>.displaced-by-kiro-crew-<inode>`. When a save lands during the swap and the hook name is
+given back, the copy is kept beside the hook under the same side name. When that move fails too,
+or anything fails after the swap, the save is kept in the staging directory and a warning names
+that directory's path. A staging directory that copies a hook carries the kept `kept-` prefix
+from the start. If the gateway stops during the copy, the directory stays until removed by
+hand. A caller-chosen staging prefix may not start with `kept-`. A copy that cannot be made or
+confirmed is logged as staying writable through that name: macOS and Windows; a hook on another
+filesystem or mount than the data home, since `rename(2)` cannot cross filesystems or mounts; a
+folder the gateway cannot write; a hook with an access ACL, unmatched extended attributes,
+inode flags such as fs-verity, or sparse-file layout; or a hook whose owner or group the gateway
+cannot give the copy. A file a hook link reaches outside
+those folders keeps today's behaviour: it is sealed by its own name and logged as staying
+writable through its other name. An agent
+spec in the agents tree with a second hard link is only logged. A chain past the
 kernel's 40-link limit is logged and seals no file, since the Linux seal would refuse the spawn
 on it; its links stay guarded. One too long for `os.path.realpath` to follow is logged and adds
 nothing. None of these refuses a spawn.

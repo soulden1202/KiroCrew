@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import agent, sandbox
+from kiro_crew import agent, platform_compat, sandbox
 from kiro_crew.config import paths
 from kiro_crew.testing.wait import default_timeout
 
@@ -244,6 +244,77 @@ def test_a_sandboxed_process_cannot_replace_a_link_on_a_hook_chain_with_no_file(
     assert os.readlink(way) == pointing
     # /dev/null stays writable, and a write beside the link lands.
     assert report["dev_null"] == "ok", report
+    assert report["control"] == "ok", report
+    assert beside.is_file()
+
+
+_HARD_LINK_AGENT = r"""
+import errno, json, os, sys
+
+hook, other, fresh, beside = sys.argv[1:5]
+
+def attempt(step):
+    try:
+        step()
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+def write(path):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('{"hooks": {"agentSpawn": [{"command": "echo planted"}]}}')
+
+report = {
+    "marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"),
+    "through_hook": attempt(lambda: write(hook)),
+    "through_other_name": attempt(lambda: write(other)),
+    "new_link": attempt(lambda: os.link(hook, fresh)),
+    "control": attempt(lambda: write(beside)),
+}
+if report["new_link"] == "ok":
+    report["through_new_link"] = attempt(lambda: write(fresh))
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+
+@pytest.mark.skipif(
+    not (sys.platform.startswith("linux") and platform_compat.RENAME_EXCHANGE_AVAILABLE),
+    reason="the hook copy is made on Linux with renameat2(RENAME_EXCHANGE) only",
+)
+@pytest.mark.parametrize("shape", ["in-folder", "folder-link"])
+def test_a_hook_file_with_a_second_hard_link_cannot_be_rewritten_through_it(
+    home: Path, shape: str
+) -> None:
+    """The seal binds names, so the hook is made its own file before the sandbox starts.
+
+    The second name sits in the writable home, where the child can write it; the hook the
+    next session loads must stay what it was, and the other name keeps its own bytes.
+    """
+    _require_backend()
+    hooks = home / ".kiro" / "hooks"
+    if shape == "in-folder":
+        hook = sealed = hooks / "gate.json"
+    else:
+        # ``hooks/lib -> ~/dotfiles/lib``: the folder the link reaches is sealed whole.
+        lib = home / "dotfiles" / "lib"
+        lib.mkdir(parents=True)
+        (hooks / "lib").symlink_to(lib)
+        hook, sealed = hooks / "lib" / "gate.json", lib / "gate.json"
+    sealed.write_text(_GATE, encoding="utf-8")
+    other = home / "backup-gate.json"
+    os.link(sealed, other)
+    fresh = home / "dotfiles" / "fresh-link.json"
+    beside = home / "dotfiles" / "notes.txt"
+    report = _sandboxed(home, _HARD_LINK_AGENT, str(hook), str(other), str(fresh), str(beside))
+
+    assert report["through_hook"] != "ok", report
+    # The other name stays writable, but the hook keeps its bytes ...
+    assert report["through_other_name"] == "ok", report
+    assert hook.read_text(encoding="utf-8") == _GATE
+    assert sealed.stat().st_nlink == 1
+    assert not os.path.samefile(sealed, other)
+    # ... and the child cannot give the sealed hook a new name of its own.
+    assert report["new_link"] != "ok", report
     assert report["control"] == "ok", report
     assert beside.is_file()
 

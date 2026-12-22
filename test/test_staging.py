@@ -21,7 +21,7 @@ import portability_helpers
 import pytest
 
 from kiro_crew import staging
-from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+from kiro_crew.deploy.transfer_staging import KEPT_PREFIX, STAGING_DIR_LEAF
 
 # Fixtures reused by the import-extraction regression lock below, aliased from the
 # shared helper module (the suite's house pattern) so pytest resolves
@@ -516,6 +516,21 @@ class TestSweepTransferStaging:
 
         assert staging.sweep_staging(leaf=STAGING_DIR_LEAF) == 0
         assert fresh.is_dir()
+
+    def test_keeps_retained_trees_and_removes_idle_hook_copy_orphans(self, home: Path) -> None:
+        leaf = self._leaf(home)
+        kept = leaf / f"{KEPT_PREFIX}hook-copy-0123456789ab"
+        orphan = leaf / "hook-copy-abcdef012345"
+        kept.mkdir()
+        orphan.mkdir()
+        now = staging.IDLE_GRACE_SECONDS + 120.0
+        old = 60_000_000_000
+        os.utime(kept, ns=(old, old))
+        os.utime(orphan, ns=(old, old))
+
+        assert staging.sweep_staging(now=now, leaf=STAGING_DIR_LEAF) == 1
+        assert kept.is_dir()
+        assert not orphan.exists()
 
 
 class TestTheLargeSitesStageUnderTheDataHome:

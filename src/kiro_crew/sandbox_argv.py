@@ -444,16 +444,19 @@ def _live_plan_host(
         return _caller_can_rename(link, -1 if owner_uid is None else owner_uid)
 
     def through_folder_links(
-        walked: tuple[list[str], list[str], list[str]], keep: Callable[[str], bool]
+        walked: tuple[list[str], list[str], list[str]],
+        keep: Callable[[str], bool],
+        detach: bool = False,
     ) -> tuple[list[str], list[str], list[str]]:
         # What the folders a ``link_folder_walk`` returns reach by a link: each folder a
         # folder link reaches, sealed whole, each file a link reaches outside them that
-        # *keep* keeps, and every link and folder on those chains, guarded. Names inside
+        # *keep* keeps, and every link and folder on those chains, guarded (a file with a
+        # second hard link is made a copy of its own when *detach*). Names inside
         # the walked folders are sealed with them and add nothing.
         folders, linked, dir_links = walked
         trees = [*folders, *linked]
         files, file_links, way = _linked_kiro_hook_files(
-            trees, _resolution_entries, replaceable, is_scanned=None
+            trees, _resolution_entries, replaceable, is_scanned=None, detach_hard_links=detach
         )
         # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
         # and folder on its way outside the sealed trees is guarded, so none can be
@@ -500,7 +503,7 @@ def _live_plan_host(
         return False
 
     hook_files, hook_links, hook_way_folders = through_folder_links(
-        link_folder_walk(hook_roots, hook_folder_sealable), lambda _name: True
+        link_folder_walk(hook_roots, hook_folder_sealable), lambda _name: True, True
     )
     spec_files, spec_links, spec_way_folders = _linked_kiro_hook_files(
         _resolved_kiro_agents_targets(),

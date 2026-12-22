@@ -684,6 +684,29 @@ class TestRenameNoReplace:
         with pytest.raises(NotImplementedError):
             pc.rename_noreplace("source", "target", src_dir_fd=-1, dst_dir_fd=-1)
 
+
+class TestRenameExchange:
+    @pytest.mark.skipif(
+        not pc.RENAME_EXCHANGE_AVAILABLE, reason="native atomic rename exchange is unavailable"
+    )
+    def test_exchange_swaps_the_two_files(self, tmp_path):
+        (tmp_path / "left").write_text("L")
+        (tmp_path / "right").write_text("R")
+        left_ino = (tmp_path / "left").stat().st_ino
+        parent_fd = os.open(tmp_path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            pc.rename_exchange("left", "right", src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
+        assert (tmp_path / "left").read_text() == "R"
+        assert (tmp_path / "right").read_text() == "L"
+        assert (tmp_path / "right").stat().st_ino == left_ino
+
+    def test_unavailable_exchange_fails_closed(self, monkeypatch):
+        monkeypatch.setattr(pc, "_RENAME_NOREPLACE_FN", None)
+        with pytest.raises(NotImplementedError):
+            pc.rename_exchange("source", "target", src_dir_fd=-1, dst_dir_fd=-1)
+
     def test_syscall_fallback_builds_working_callable_on_known_arch(self, tmp_path, monkeypatch):
         # Verify marshalling on every host. Linux additionally exercises the
         # native syscall, independent of which libc path import-time chose.

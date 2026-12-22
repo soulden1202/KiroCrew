@@ -1073,7 +1073,7 @@ def test_the_window_keeps_the_staging_root_and_its_siblings_masked() -> None:
                 assert not any(spelling.startswith(w + os.sep) for w in opened)
 
 
-@pytest.mark.parametrize("prefix", ["../x", "a/b", "a\\b", "x" * 40, 3])
+@pytest.mark.parametrize("prefix", ["../x", "a/b", "a\\b", "x" * 40, 3, "kept-x"])
 def test_a_staging_prefix_is_a_plain_short_name(granted, data_home, rows, prefix) -> None:
     with pytest.raises(cli.AwsCliRefused) as raised:
         with _sdk().staging(prefix):

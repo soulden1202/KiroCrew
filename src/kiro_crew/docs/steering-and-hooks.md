@@ -792,8 +792,25 @@ file can be added to it, so link a folder that holds only hook scripts, not a wh
 repository or your project. A folder link to a folder that holds a hooks folder or Kiro
 Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
 and nothing in it is sealed. A hook file with a second hard link elsewhere stays writable through that other name,
-and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
-for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
+only until a sandboxed session starts on Linux: Kiro Crew then makes the hook a file of
+its own, with the same contents, and logs a warning naming it. The other name keeps the
+old copy, so an edit there does not reach the hook. That covers a file in a hooks folder
+or in a folder a hooks folder link reaches. A staged copy whose access ACLs,
+extended attributes or inode flags differ from the hook's is not swapped in, and no copy
+is made of a hook with fs-verity or holes; either way the hook keeps today's behaviour.
+An owner, group or mode change that lands during the swap gives the name back. When a
+save lands during the swap and the hook name is given back, the copy is kept beside
+the hook as `<name>.displaced-by-kiro-crew-<inode>`. If neither the name nor
+the side file can be restored, the staging directory stays until removed by hand. A
+staging directory that copies a hook carries the kept prefix from the start. If the
+gateway stops during the copy, the directory stays until removed by hand. A file a single
+hook link reaches elsewhere, a hook on macOS or Windows, and a hook whose owner, group,
+access ACLs, extended attributes, inode flags such as fs-verity, or sparse-file layout Kiro
+Crew cannot keep in a copy, keep both names, and
+the warning says the hook stays writable; keep one name per hook file. The same holds for
+an agent spec
+(`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere, except
+that a spec with a second hard link is only logged.
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.

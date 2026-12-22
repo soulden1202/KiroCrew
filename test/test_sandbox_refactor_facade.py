@@ -211,7 +211,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         require_unaliased_model_file _resolved_kiro_mcp_registry_targets
         _resolved_kiro_internal_settings_targets
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
-        _MAX_REGISTRY_LINK_HOPS _registry_chain_end
+        _MAX_REGISTRY_LINK_HOPS _registry_chain_end _detach_hard_linked_file
+        _FS_VERITY_FL _has_access_acl _same_extended_attributes _inode_flags _has_hole
+        _write_hook_copy _exchange_hook_copy
+        _settle_exchange _keep_displaced_file
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
         _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
         """.split()),

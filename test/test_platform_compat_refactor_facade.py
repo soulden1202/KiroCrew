@@ -228,6 +228,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _RENAME_NOREPLACE_FN _RENAME_NOREPLACE_FLAG _SYS_RENAMEAT2_BY_MACHINE
         _build_renameat2_via_syscall RENAME_NOREPLACE_AVAILABLE TCC_PROTECTED_HOME_DIRS
         rename_noreplace publish_dir_noreplace
+        _RENAME_EXCHANGE_FLAG RENAME_EXCHANGE_AVAILABLE rename_exchange
         tcc_protected_dirs_for_walk tcc_prune_walk_dirs fchmod_safe dup_fd_at_or_above
         chmod_safe
         claude_code_managed_settings_dir

@@ -1,7 +1,7 @@
 """Filesystem operations whose meaning differs by platform.
 
 Permission changes that never raise, a tree removal that defeats Windows read-only
-files, the no-replace rename and directory publication, a path's mount identity, the
+files, the no-replace and exchange renames and directory publication, a path's mount identity, the
 log-tail and lock-sweep opens that leave the file renamable and deletable while held,
 owner access restored to every directory of a copied tree, the macOS TCC folders a
 home-rooted walk prunes, and the remote-volume, executable-file and read-only checks.
@@ -144,6 +144,11 @@ if IS_LINUX or IS_MACOS:
         _RENAME_NOREPLACE_FN = None
 
 RENAME_NOREPLACE_AVAILABLE: bool = _RENAME_NOREPLACE_FN is not None
+
+#: ``RENAME_EXCHANGE`` for Linux ``renameat2(2)``: both names must exist and swap files.
+_RENAME_EXCHANGE_FLAG = 2
+
+RENAME_EXCHANGE_AVAILABLE: bool = IS_LINUX and _RENAME_NOREPLACE_FN is not None
 
 
 # ── Mount identity ──
@@ -386,6 +391,32 @@ def rename_noreplace(
     unsupported.add(getattr(errno, "ENOTSUP", errno.EINVAL))
     if error in unsupported:
         raise NotImplementedError("filesystem lacks atomic no-replace rename")
+    raise OSError(error, os.strerror(error), os.fspath(dst))
+
+
+def rename_exchange(
+    src: str | os.PathLike,
+    dst: str | os.PathLike,
+    *,
+    src_dir_fd: int,
+    dst_dir_fd: int,
+) -> None:
+    """Atomically swap the files at *src* and *dst*, or raise.
+
+    Both names must exist, and each is resolved relative to a caller-pinned directory
+    descriptor. Linux only (``renameat2(RENAME_EXCHANGE)``): another platform, or a
+    filesystem without the exchange, raises :class:`NotImplementedError`; any other
+    failure raises :class:`OSError` with its errno.
+    """
+    fn = _RENAME_NOREPLACE_FN
+    if not IS_LINUX or fn is None:
+        raise NotImplementedError("atomic rename exchange is unavailable")
+    ctypes.set_errno(0)
+    if fn(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), _RENAME_EXCHANGE_FLAG) == 0:
+        return
+    error = ctypes.get_errno()
+    if error in {errno.ENOSYS, errno.EINVAL}:
+        raise NotImplementedError("filesystem lacks atomic rename exchange")
     raise OSError(error, os.strerror(error), os.fspath(dst))
 
 

@@ -14,6 +14,7 @@ import logging
 import os
 import shlex
 import stat
+import sys
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,6 +39,8 @@ if TYPE_CHECKING:
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
 logger = logging.getLogger("kiro_crew.sandbox")
+
+_FS_VERITY_FL = 0x00100000
 
 
 def _sealable_absent_ceilings() -> tuple[list[str], list[str]]:
@@ -266,11 +269,310 @@ def _warn_link_once(message: str, *paths: str, key: tuple[str, ...] = ()) -> Non
     )
 
 
+def _detach_hard_linked_file(path: str) -> bool:
+    """Make the regular file at *path* a file of its own when it has another hard link.
+
+    A read-only seal binds a name (a Linux bind mount) or matches one (a Seatbelt rule),
+    and the other name of a hard link reaches the same bytes past both. That name cannot
+    be found to seal, so the file is copied, with its owner, group, mode and times, and
+    the copy swapped in for *path* in one atomic exchange: the sealed name then holds
+    bytes no other name reaches, and the other name keeps the old file. When the name
+    held anything but the file that was read, as it was read, the exchange is undone.
+
+    The hook's folder may be writable from a running sandbox, so the copy is made in a
+    private staging directory every sandbox masks (``deploy.transfer_staging``), so no
+    sandbox can name the copy before it is the hook. The copy is made on Linux only,
+    where ``renameat2(RENAME_EXCHANGE)`` swaps two names atomically, and only on the
+    data home's filesystem. A file with an access ACL, unmatched extended attributes,
+    inode flags such as fs-verity, or holes gets no copy, nor does one whose owner or
+    group the gateway cannot give the copy.
+
+    Returns ``True`` when *path* is left with one name. Never raises.
+    """
+    if not (sys.platform.startswith("linux") and platform_compat.RENAME_EXCHANGE_AVAILABLE):
+        return False
+    from kiro_crew.deploy.transfer_staging import pinned_staging
+
+    def same_file(a: os.stat_result, b: os.stat_result) -> bool:
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+    nofollow = os.O_NOFOLLOW | os.O_CLOEXEC
+    parent, name = os.path.split(path)
+    held: list[str] = []
+    try:
+        with pinned_staging(
+            "hook-copy-", keep=lambda: bool(held), on_keep=lambda kept: warn_kept(kept)
+        ) as (stage, stage_fd):
+
+            def hold() -> None:
+                # The staging directory holds a save that has no other place: keep it.
+                if held:
+                    return
+                held.append(str(stage))
+
+            def warn_kept(kept: Path) -> None:
+                logger.warning(
+                    "%s keeps a file saved over %s while it was copied",
+                    safe_terminal_line(str(kept)),
+                    safe_terminal_line(path),
+                )
+
+            # Non-blocking, so a FIFO at the name cannot hold the open until a writer comes.
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | nofollow)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    return False
+                if info.st_nlink <= 1:
+                    return True
+                if os.fstat(stage_fd).st_dev != info.st_dev:
+                    return False
+                if _has_access_acl(fd):
+                    return False
+                source_flags = _inode_flags(fd)
+                if (
+                    source_flags is None
+                    or source_flags & _FS_VERITY_FL
+                    or _has_hole(fd, info.st_size)
+                ):
+                    return False
+                mode = stat.S_IMODE(info.st_mode) & ~(stat.S_ISUID | stat.S_ISGID)
+                made = _write_hook_copy(fd, stage_fd, info, mode, nofollow, path)
+            finally:
+                os.close(fd)
+            if made is None or (made.st_uid, made.st_gid, stat.S_IMODE(made.st_mode)) != (
+                info.st_uid,
+                info.st_gid,
+                mode,
+            ):
+                return False
+            parent_fd = os.open(parent or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                return _exchange_hook_copy(name, parent_fd, stage_fd, info, made, same_file, hold)
+            finally:
+                os.close(parent_fd)
+    except (OSError, ValueError, NotImplementedError):
+        return False
+
+
+def _has_access_acl(fd: int) -> bool:
+    """Whether the file open at *fd* carries a POSIX access ACL, which a copy would lose."""
+    try:
+        names = os.listxattr(fd)
+    except OSError as exc:
+        # A filesystem with no extended attributes cannot hold an ACL either.
+        if exc.errno in {errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}:
+            return False
+        raise
+    return "system.posix_acl_access" in names
+
+
+def _same_extended_attributes(source_fd: int, copy_fd: int) -> bool:
+    """Whether two open files carry the same extended attribute names and values."""
+
+    def attributes(fd: int) -> dict[str, bytes] | None:
+        try:
+            names = os.listxattr(fd)
+        except OSError as exc:
+            if exc.errno in {errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}:
+                return {}
+            return None
+        try:
+            return {name: os.getxattr(fd, name) for name in names}
+        except OSError:
+            return None
+
+    source = attributes(source_fd)
+    copy = attributes(copy_fd)
+    return source is not None and copy is not None and source == copy
+
+
+def _inode_flags(fd: int) -> int | None:
+    """Read Linux inode flags, or zero when this filesystem has no such flags."""
+    import array
+    import fcntl
+
+    flags = array.array("i", [0])
+    command = 0x80006601 | (array.array("l").itemsize << 16)
+    try:
+        fcntl.ioctl(fd, command, flags, True)
+    except OSError as exc:
+        unsupported = {errno.ENOTTY, errno.ENOTSUP, errno.EINVAL}
+        unsupported.add(getattr(errno, "EOPNOTSUPP", errno.ENOTSUP))
+        return 0 if exc.errno in unsupported else None
+    return flags[0]
+
+
+def _has_hole(fd: int, size: int) -> bool:
+    """Whether the open file has a hole before its logical end."""
+    if size == 0:
+        return False
+    try:
+        return os.lseek(fd, 0, os.SEEK_HOLE) < size
+    finally:
+        os.lseek(fd, 0, os.SEEK_SET)
+
+
+def _write_hook_copy(
+    fd: int, stage_fd: int, info: os.stat_result, mode: int, nofollow: int, path: str
+) -> os.stat_result | None:
+    """Write *fd* to staged ``copy`` and return its stat when its properties match.
+
+    A file with an access ACL, unmatched extended attributes or inode flags, or holes
+    gets no copy. The copy is given *info*'s owner and group where the gateway can, then
+    *mode* and *info*'s times. The caller compares its owner, group and mode with *info*.
+    """
+    out = os.open("copy", os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600, dir_fd=stage_fd)
+    try:
+        while chunk := os.read(fd, 1 << 16):
+            view = memoryview(chunk)
+            while view:
+                written = os.write(out, view)
+                if written <= 0:
+                    raise OSError(errno.EIO, "short write to a hook copy", path)
+                view = view[written:]
+        if platform_compat.effective_uid() == 0:
+            # A gateway running as root keeps the file its owner's, so the owner can
+            # still edit it and no set-id bit is carried onto a root-owned copy.
+            os.fchown(out, info.st_uid, info.st_gid)
+        elif os.fstat(out).st_gid != info.st_gid:
+            # An owner may give a file any group they belong to; any other is refused.
+            with contextlib.suppress(PermissionError):
+                os.fchown(out, -1, info.st_gid)
+        os.chmod(out, mode)
+        source_flags = _inode_flags(fd)
+        copy_flags = _inode_flags(out)
+        if (
+            _has_access_acl(out)
+            or not _same_extended_attributes(fd, out)
+            or source_flags is None
+            or copy_flags is None
+            or source_flags != copy_flags
+        ):
+            return None
+        os.utime(out, ns=(info.st_atime_ns, info.st_mtime_ns))
+        os.fsync(out)
+        return os.fstat(out)
+    finally:
+        os.close(out)
+
+
+def _exchange_hook_copy(
+    name: str,
+    parent_fd: int,
+    stage_fd: int,
+    info: os.stat_result,
+    made: os.stat_result,
+    same_file: Callable[[os.stat_result, os.stat_result], bool],
+    hold: Callable[[], None],
+) -> bool:
+    """Swap the staged ``copy`` in for *name*, keeping it only if *name* held *info* as read.
+
+    The staging directory is removed afterwards, so whatever its ``copy`` entry then
+    holds is moved beside the hook unless it is the staged copy, or the file as read
+    while another of its names still reaches it. When that move fails, or anything
+    fails after the swap, *hold* keeps the staging directory instead.
+    """
+
+    def as_read(now: os.stat_result) -> bool:
+        return (
+            stat.S_ISREG(now.st_mode)
+            and same_file(now, info)
+            and (now.st_size, now.st_mtime_ns) == (info.st_size, info.st_mtime_ns)
+            and (now.st_mode, now.st_uid, now.st_gid) == (info.st_mode, info.st_uid, info.st_gid)
+        )
+
+    now = os.lstat(name, dir_fd=parent_fd)
+    # A write since the read moves ctime even when its size and mtime were put back. The
+    # exchange itself moves ctime, so only this check, before it, can compare it.
+    # shortcut: before multigrain timestamps (Linux 6.13) ctime moves once per clock tick,
+    # so such an edit within a tick of the read, or between this check and the exchange,
+    # is not seen; the hook then keeps the bytes read and the edit stays at the other name.
+    if not as_read(now) or now.st_ctime_ns != info.st_ctime_ns:
+        # Another spawn may have made the copy first: one name is all that counts.
+        return stat.S_ISREG(now.st_mode) and now.st_nlink == 1
+    platform_compat.rename_exchange("copy", name, src_dir_fd=stage_fd, dst_dir_fd=parent_fd)
+    try:
+        return _settle_exchange(name, parent_fd, stage_fd, made, same_file, as_read, hold)
+    except BaseException:
+        hold()
+        raise
+
+
+def _settle_exchange(
+    name: str,
+    parent_fd: int,
+    stage_fd: int,
+    made: os.stat_result,
+    same_file: Callable[[os.stat_result, os.stat_result], bool],
+    as_read: Callable[[os.stat_result], bool],
+    hold: Callable[[], None],
+) -> bool:
+    """Confirm the swap :func:`_exchange_hook_copy` made, or undo it and keep what it moved."""
+    displaced = os.lstat("copy", dir_fd=stage_fd)
+    try:
+        placed: os.stat_result | None = os.lstat(name, dir_fd=parent_fd)
+    except OSError:
+        placed = None
+
+    def disposable(entry: os.stat_result) -> bool:
+        # The staging directory is removed, so its entry may go only when it is the copy,
+        # or the file as read and still reachable through another of its names.
+        return same_file(entry, made) or (as_read(entry) and entry.st_nlink > 1)
+
+    copy_held_name = False
+    if placed is not None and same_file(placed, made):
+        if placed.st_nlink == 1 and disposable(displaced):
+            return True
+        # A save landed between the check and the exchange: give the name back.
+        copy_held_name = True
+        with contextlib.suppress(OSError):
+            platform_compat.rename_exchange("copy", name, src_dir_fd=stage_fd, dst_dir_fd=parent_fd)
+        displaced = os.lstat("copy", dir_fd=stage_fd)
+    if (copy_held_name or not disposable(displaced)) and not _keep_displaced_file(
+        name, parent_fd, stage_fd, displaced
+    ):
+        hold()
+    return False
+
+
+def _keep_displaced_file(
+    name: str, parent_fd: int, stage_fd: int, displaced: os.stat_result
+) -> bool:
+    """Move a file someone saved while the copy was swapped in back beside the hook.
+
+    The side name carries the file's inode number, which no other file on the
+    filesystem holds while this one exists, so an earlier kept file never blocks it.
+    """
+    kept = f"{name}.displaced-by-kiro-crew-{displaced.st_ino}"
+    try:
+        try:
+            platform_compat.rename_noreplace(
+                "copy", kept, src_dir_fd=stage_fd, dst_dir_fd=parent_fd
+            )
+        except NotImplementedError:
+            os.link("copy", kept, src_dir_fd=stage_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+    except OSError:
+        logger.warning(
+            "a file saved over %s while it was copied could not be kept beside it",
+            safe_terminal_line(name),
+        )
+        return False
+    logger.warning(
+        "a file saved over %s while it was copied is kept as %s",
+        safe_terminal_line(name),
+        safe_terminal_line(kept),
+    )
+    return True
+
+
 def _linked_kiro_hook_files(
     folders: list[str],
     walk: Callable[[str], list[str]],
     replaceable: Callable[[str], bool],
     is_scanned: Callable[[str], bool] | None = lambda name: name.endswith((".json", ".sh")),
+    *,
+    detach_hard_links: bool = False,
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
 
@@ -317,8 +619,14 @@ def _linked_kiro_hook_files(
       each one, and the namespace launcher pins each link itself without following it.
       That launcher seals only a file that exists, so there a missing target can still
       be created (a known limit).
-    * A hook file, or the file a hook link reaches, with a second hard link is logged:
-      its other name cannot be found to seal, so it stays writable (a known limit).
+    * A hook file, or the file a hook link reaches, with a second hard link: its other
+      name cannot be found to seal. With *detach_hard_links* (the hooks folders), on
+      Linux, such a file inside one of *folders*, which are sealed whole, is made a copy
+      of its own (``_detach_hard_linked_file``) and that is logged; the other name keeps
+      the old file. A file a hook link reaches outside them keeps today's behaviour: it
+      is sealed by its own name and only logged, as is a file on another platform and a
+      copy that cannot be made (an access ACL, or an owner or group the gateway cannot
+      keep): the file stays writable through that name.
 
     Never raises: a name that cannot be read is left to the readers.
     """
@@ -430,10 +738,21 @@ def _linked_kiro_hook_files(
                     path = resolved
                     info = os.stat(resolved) if os.path.exists(resolved) else info
                 if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                    _warn_link_once(
-                        "%s has another hard link; it stays writable through that name",
-                        path,
-                    )
+                    # Only a name under a folder seal is copied; one sealed by its own
+                    # name keeps that seal and the warning.
+                    under_folder_seal = any(inside(path, f) for f in resolved_folders)
+                    if detach_hard_links and under_folder_seal and _detach_hard_linked_file(path):
+                        _warn_link_once(
+                            "%s had another hard link, through which a sandboxed process "
+                            "could change it; it is now a file of its own, and the other "
+                            "name keeps the old copy",
+                            path,
+                        )
+                    else:
+                        _warn_link_once(
+                            "%s has another hard link; it stays writable through that name",
+                            path,
+                        )
             except (OSError, ValueError):
                 continue
             except RecursionError:

@@ -77,6 +77,7 @@ from pathlib import Path
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.config.loader import config_dir
+from kiro_crew.deploy.transfer_staging import KEPT_PREFIX, STAGING_DIR_LEAF
 from kiro_crew.platform_compat import PinnedDirectory, pinned_directory
 from kiro_crew.work_root import _activity_time, _tree_newest_mtime
 
@@ -172,6 +173,9 @@ def sweep_staging(
 
     * a linked managed root -- nothing is swept: the root is PINNED before it is
       listed, so a link planted at it is refused by the open itself;
+    * in ``transfer_staging.STAGING_DIR_LEAF``, a directory whose name starts with
+      :data:`transfer_staging.KEPT_PREFIX` -- kept without reading its idleness,
+      because its owner retained it until it is removed by hand;
     * a missing root -- nothing to do;
     * an unlistable root -- reported, nothing swept;
     * a plain DIRECTORY (a snapshot build or restore directory in
@@ -220,6 +224,8 @@ def sweep_staging(
             return 0
         removed = 0
         for name in names:
+            if leaf == STAGING_DIR_LEAF and name.startswith(KEPT_PREFIX):
+                continue
             if root_pin.is_link(name):
                 # A symlink or Windows junction top-level entry: never followed, never
                 # deleted.

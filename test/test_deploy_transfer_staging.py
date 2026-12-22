@@ -71,11 +71,37 @@ def test_a_directory_is_cut_pinned_and_removed(data_home) -> None:
     assert (data_home / staging.STAGING_DIR_LEAF).is_dir()
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_directory_asked_to_stay_outlives_its_scope(data_home, kept) -> None:
+    reported: list[Path] = []
+    with staging.pinned_staging("call-", keep=lambda: kept, on_keep=reported.append) as (
+        path,
+        _dir_fd,
+    ):
+        (path / "save").write_text("x", encoding="utf-8")
+        assert path.name.startswith(f"{staging.KEPT_PREFIX}call-")
+    assert path.exists() is kept
+    assert reported == ([path] if kept else [])
+    if kept:
+        assert (reported[0] / "save").read_text(encoding="utf-8") == "x"
+
+
 @pytest.mark.parametrize("prefix", ["../x", "a/b", f"a{os.sep}b"])
 def test_a_prefix_that_names_a_path_is_refused(data_home, prefix) -> None:
     with pytest.raises(ValueError, match="plain name"):
         with staging.pinned_staging(prefix):
             pass
+
+
+def test_a_prefix_in_the_kept_namespace_is_refused(data_home) -> None:
+    """The sweep never removes a kept name, so a caller may not cut one."""
+    root = data_home / staging.STAGING_DIR_LEAF
+    before = set(os.listdir(root)) if root.is_dir() else set()
+    with pytest.raises(ValueError, match="reserved kept prefix"):
+        with staging.pinned_staging(staging.KEPT_PREFIX + "app-"):
+            pass
+    after = set(os.listdir(root)) if root.is_dir() else set()
+    assert after == before
 
 
 def test_a_link_at_the_root_is_refused(data_home, tmp_path) -> None:
