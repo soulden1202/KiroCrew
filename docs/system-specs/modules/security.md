@@ -355,8 +355,37 @@ folder a link reaches is listed whole; a file target is kept by the project MCP 
 nothing and is logged, since sealing it would break every sandboxed process that writes to it. A
 dangling link's missing target is listed like a missing project MCP file, so Seatbelt denies
 creating it. Crew never creates a file in the person's folder, so the Linux launcher seals only a
-file that exists at spawn, and there a dangling link is only logged: the agent can create its
-target (a known limit). Every link outside the folder on a hook's chain that sits in a folder
+file that exists at spawn. The ordinary target, link and way-folder lists include the same
+names for every scan. An existing target past a missing or non-directory component stays
+sealed. The hooks-folder broken-link check separately takes only the first missing name where
+the kernel lookup stops, and adds nothing after ENOTDIR or ELOOP. A hook chain that stops at a
+name that is not there, a dangling link's
+missing target or a missing folder before a `..` (`gate.sh -> ~/dotfiles/missing/../gate.sh`),
+cannot load. Creating the missing final file, or creating a missing intermediate as a folder so
+lookup can continue, can make the hook load. So Seatbelt denies creating the name (a missing
+folder on the way is listed with the project ancestor guards), and the Linux launcher, which
+cannot seal an absent name, seals the existing folder that would hold it read-only whole,
+through the same check as a hooks folder link's folder
+(`sandbox_seals._broken_hook_link_seals`). Sealing over a warning alone is deliberate: an agent
+must not be able to plant a hook, and the cost, a read-only folder until the person fixes or
+removes the link, falls only on a link that is already broken. A folder that holds a hooks folder
+or the crew data home, such as the home, one the agent could not rename, one that holds the
+spawn's project folder, starting folder or a writable, private or visible folder it was given,
+one that holds an operator writable exception,
+or one that holds a per-user tool folder (`~/.config`, `~/.cache`, `~/.local/share`,
+`~/.local/state` or an absolute `XDG_*_HOME`), one that has a filesystem mounted below it,
+or one directly under a shared sticky folder that the caller owns neither, is never
+sealed, and that case is logged. An unreadable host mount table also keeps the folder
+open. For a Linux broken link that reaches the mount check, the table is read when the plan is
+built, so a filesystem mounted below the folder after that can still make the namespace launch
+fail, as it can under any other folder seal. All of them
+are compared resolved. The folder is wherever the first missing name sits, not one the person
+chose to link, so sealing such a folder could take away the session's own workspace or every
+session's tool caches. A spawn whose work folder is only its process's working directory names
+none of these, a known limit. A folder inside the project can still be sealed on Linux (a link
+into `<project>/.kiro/hooks` with `hooks` gone seals `<project>/.kiro`), where Seatbelt denies
+only the missing name. For the agents tree and the run-later folders a missing target stays a known
+limit on Linux. Every link outside the folder on a hook's chain that sits in a folder
 the agent can write or owns, and so could make writable (a system link such as `/tmp`, in a
 root-owned folder, is left out), is guarded whatever the chain
 ends at (a missing file, a loop, including one through the hook link itself, a device or a
@@ -386,9 +415,10 @@ The kiro agents tree (`sandbox_tiers._resolved_kiro_agents_targets`) has the sam
 the same scan: kiro-cli and KAS both follow an agent spec that links out of the folder (a
 dotfiles repo, stow), so `_live_plan_host` runs `_linked_kiro_hook_files` over the specs
 directly in the agents tree too, with `is_scanned=agent_spec_format.is_agent_spec_name`
-(`*.json` and `*.md`, any case), and seals, pins and logs what it returns exactly as for a
-hook. The delegated-workspace guard still checks only the tree itself, not the files its
-links reach.
+(`*.json` and `*.md`, any case), and seals, pins and logs what it returns. That scan keeps
+the helper's default target list, including a dangling spec target beyond a missing folder;
+it does not feed the hooks-folder broken-link seals. The delegated-workspace guard still
+checks only the tree itself, not the files its links reach.
 
 The folders whose files a program OUTSIDE the sandbox runs later ride the same host
 field (`sandbox_run_later`), so a sandboxed command cannot leave behind something that
