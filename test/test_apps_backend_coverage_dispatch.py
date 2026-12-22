@@ -902,6 +902,25 @@ class TestSpawnOutcome:
         # value is a fresh uuid per spawn, so only its presence is pinned.
         assert instance
 
+    @pytest.mark.parametrize("marker_present", [False, True])
+    def test_the_record_says_whether_the_child_was_spawned_without_the_marker(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch, marker_present: bool
+    ) -> None:
+        (spawn_root / "server.py").write_text("x = 1\n")
+        monkeypatch.setattr(bmod, "_survived_spawn", lambda _proc, _port=None: True)
+        monkeypatch.setattr(bmod, "_record_app_pid", lambda *_a, **_k: None)
+        monkeypatch.setattr(bmod, "_loopback_gateway_origin", lambda: "http://127.0.0.1:4321")
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth.replace_legacy_app_secret", lambda _n: "per-app-secret"
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: marker_present
+        )
+        monkeypatch.setattr(bmod, "popen_limited", lambda *_a, **_k: _FakeProc(pid=777))
+        ap = bmod._start_app_backend_body("flagged", _manifest("server.py"))
+        assert ap is not None
+        assert ap.started_without_marker is (not marker_present)
+
     def test_a_child_that_dies_on_its_bind_is_not_reported_as_started(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

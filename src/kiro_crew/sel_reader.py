@@ -121,6 +121,12 @@ def verify_integrity(
     above fails. A directory that simply does not exist yet stays
     verifiable — a fresh install has no history to vouch for.
     """
+    if getattr(self, "_no_write", False):
+        # A process in an app backend's tree holds no key, so no row can be checked.
+        reason = "this process holds no signing key, so no row can be verified"
+        if not detailed:
+            raise OSError(reason)
+        return SelVerification(0, 0, False, reason)
     self.flush()  # ensure all queued events are on disk before verifying
     for _walk in range(_VERIFY_WALKS):
         total = 0

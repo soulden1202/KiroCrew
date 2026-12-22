@@ -463,7 +463,13 @@ def _watch_backend_health_sweeps(ap: AppProcess, health_path: str) -> None:
             # Identity, not name: a stop/start under the same name installs a NEW record
             # with its own watch, and demoting that one from here would take a backend
             # offline on evidence gathered about its predecessor.
-            if _processes.get(ap.app_name) is not ap:
+            current = _processes.get(ap.app_name)
+            if current is not ap:
+                if current is not None and current.stopping:
+                    # A stop is waiting for this backend to exit: its verdict decides. The
+                    # record is back if the stop is refused (this watch goes on), and the
+                    # slot is empty once the exit is confirmed (this watch ends).
+                    continue
                 return
             was_healthy = ap.healthy
             mcp_healthy = ap.mcp_healthy
@@ -576,7 +582,8 @@ def _supervise_backend_health(ap: AppProcess, health_path: str) -> None:
     # Hand every still-tracked record to the ordinary watch so it can demote a live
     # unhealthy backend, observe a later exit, and enter the restart sequence.
     with _lock:
-        still_tracked = _processes.get(ap.app_name) is ap
+        current = _processes.get(ap.app_name)
+        still_tracked = current is ap or (current is not None and current.stopping)
     if still_tracked:
         _watch_backend_health(ap, health_path)
 

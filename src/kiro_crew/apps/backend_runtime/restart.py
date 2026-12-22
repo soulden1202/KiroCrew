@@ -37,6 +37,7 @@ from kiro_crew.apps.backend_runtime.tracking import (
     _processes,
     _restart_attempts,
     app_backend_lifecycle_flock,
+    app_lifecycle_lock,
 )
 from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
 from kiro_crew.apps.manager import _app_activation_denied, _read_installed, get_app_manifest
@@ -148,7 +149,7 @@ def _settle_superseding_start(
     warned_unresolved = False
     while True:
         _await_inflight_spawn(app_name)
-        with _health_reconcile_lock:
+        with app_lifecycle_lock(app_name), _health_reconcile_lock:
             with _lock:
                 lifecycle_now = _lifecycle_generation.get(app_name, (0, _LIFECYCLE_START))
             if (
@@ -456,7 +457,7 @@ def _restart_exited_backend(ap: AppProcess, returncode: int | None) -> bool:
         # The compare and any teardown are serialized with public START generation
         # bumps. A later START is intent only: the shared handoff below waits outside
         # both locks before deciding whether another supervisor really took over.
-        with _health_reconcile_lock:
+        with app_lifecycle_lock(app_name), _health_reconcile_lock:
             with _lock:
                 lifecycle_now = _lifecycle_generation.get(app_name, (0, _LIFECYCLE_START))
             superseding_start = (
@@ -562,7 +563,7 @@ def revive_lost_app_backends() -> None:
         except Exception as exc:  # noqa: BLE001 — retried on the next sweep
             logger.warning("App %s backend backstop spawn failed: %s", app_name, exc)
             continue
-        with _health_reconcile_lock:
+        with app_lifecycle_lock(app_name), _health_reconcile_lock:
             with _lock:
                 lifecycle_now = _lifecycle_generation.get(app_name, (0, _LIFECYCLE_START))
             if (

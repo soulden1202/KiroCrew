@@ -38,11 +38,16 @@ exchange and scope check (``dashboard/token_auth_tokens.py``,
 
 from __future__ import annotations
 
+import enum
 import logging
+from typing import TYPE_CHECKING
 
 from kiro_crew.apps.manifest_names import KEBAB_RE
 from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.config.paths import config_dir
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.backend_runtime.tracking import AppProcess
 
 logger = logging.getLogger(__name__)
 
@@ -134,3 +139,127 @@ def host_exec_granted(name: str) -> bool:
         return _grant_path(name).is_file()
     except OSError:
         return False
+
+
+class StopResult(enum.Enum):
+    """What ``stop_backend_that_predates_marker`` did."""
+
+    NOT_NEEDED = "not_needed"  # nothing of this gateway's own, spawned without the marker
+    STOPPED = "stopped"  # confirmed: the record is gone
+    REFUSED = "refused"  # the stop was refused: the record is still tracked
+
+
+def stop_backend_that_predates_marker(name: str) -> StopResult:
+    """Stop the backend this gateway started while the app held no owner-enable marker.
+
+    That backend was spawned without the gateway origin (``started_without_marker``), so its
+    audit rows go through its own writer and its signing key is readable; the next start
+    reads the marker and comes up with the route and the key masked. Whoever wrote the
+    marker since, the flag on the record says how the backend was spawned. The stop is bound
+    to the record read here, so a record a concurrent start put in its place is never
+    signalled, and it keeps the record tracked when it is refused, so no second backend
+    starts beside the first. A listener the gateway only adopted, no record, a spawn still
+    starting, and a gateway with no loopback origin are left as they are.
+
+    Blocking: run it on a worker thread, and never under the app's record lock.
+    """
+    from kiro_crew.apps.backend import stop_app_backend
+    from kiro_crew.apps.backend_runtime.tracking import app_lifecycle_lock, get_app_process
+    from kiro_crew.apps.gateway_origin import loopback_gateway_origin
+    from kiro_crew.apps.manager import get_app_manifest
+
+    # Under the app's lifecycle lock: a stop or restart already in progress finishes first
+    # (the slot is then empty, or the old record is back), and this reads what it left.
+    with app_lifecycle_lock(name):
+        record = get_app_process(name)
+        if (
+            record is None
+            or record.proc is None
+            or not record.started_without_marker
+            or not host_exec_granted(name)
+            or not loopback_gateway_origin()
+        ):
+            return StopResult.NOT_NEEDED
+        manifest = get_app_manifest(name)
+        health_path = manifest.backend.healthCheck if manifest else "/health"
+        stopped = stop_app_backend(name, _expected=record, _retry_if_serving=health_path)
+        if not stopped:
+            return StopResult.REFUSED
+        _scrub_retired_mcp_url(name, record.port)
+        return StopResult.STOPPED
+
+
+def _scrub_retired_mcp_url(name: str, port: int) -> None:
+    """After a confirmed retirement, drop the dead HTTP MCP url the old backend registered.
+
+    The replacement registers its own once it is healthy; if it never comes up (it exits
+    during its first checks), nothing else would revisit the old entry and every session
+    would connect to a port no one serves. This is the health watch's own demotion scrub
+    (``_gate_mcp_registration(..., healthy=False)``): it pops the HTTP entry and keeps the
+    app's stdio servers. Run under the registration lock, and only while nothing has
+    published into the slot since: a successor's own registration is never touched.
+    """
+    from kiro_crew.apps.backend_runtime.registration import _gate_mcp_registration
+    from kiro_crew.apps.backend_runtime.tracking import _health_reconcile_lock, _lock, _processes
+
+    with _health_reconcile_lock:
+        with _lock:
+            if _processes.get(name) is not None:
+                return
+        _gate_mcp_registration(name, port, healthy=False)
+
+
+def restart_backend_that_predates_marker(name: str) -> AppProcess | None:
+    """Replace the backend that was spawned before *name* held its marker.
+
+    Stops it (see ``stop_backend_that_predates_marker``) and starts the app again, so the
+    new spawn reads the marker; returns the new record, or None when nothing started. The
+    start is bound to the lifecycle generation this very stop produced (the stop reports it
+    from under the lock that records it): a stop that lands after it, a disable or an
+    uninstall, changes the generation, and then nothing starts. The marker is read again
+    too. A stop that was not needed or was refused starts nothing. A failure is logged: the
+    marker stands and the backend restarts on the next start. Blocking: run it on a worker
+    thread, after the record lock is released.
+    """
+    from kiro_crew.apps.backend_runtime.tracking import (
+        _lifecycle_generation,
+        _lock,
+        _stop_transition,
+        app_lifecycle_lock,
+    )
+
+    _stop_transition.value = None
+    try:
+        # One operation: the stop to its confirmed exit and the replacement's start run under
+        # the app's lifecycle lock, so no enable, crash restart, backstop or disable of this
+        # app interleaves with them; each waits and then reads the state this leaves.
+        with app_lifecycle_lock(name):
+            if stop_backend_that_predates_marker(name) is not StopResult.STOPPED:
+                return None
+            transition = getattr(_stop_transition, "value", None)  # this thread's stop only
+            if transition is None or not host_exec_granted(name):
+                return None
+            previous, ours = transition
+            from kiro_crew import shutdown_event
+            from kiro_crew.apps.backend import _start_app_backend, stop_app_backend
+
+            try:
+                # The final shutdown sweep waits for this lock: a replacement started now
+                # would be stopped right after, but not before it served. Checked before the
+                # spawn and again after it is published, as the crash restart does.
+                if shutdown_event.is_set():
+                    return None
+                replacement = _start_app_backend(name, _untracked_at=ours)
+                if replacement is not None and shutdown_event.is_set():
+                    stop_app_backend(name, _expected=replacement)  # that exact replacement
+                    return None
+                return replacement
+            finally:
+                # This stop was not a deliberate one: a caller holding the generation it saw
+                # before must not read it as a stop.
+                with _lock:
+                    if _lifecycle_generation.get(name) == ours:
+                        _lifecycle_generation[name] = previous
+    except Exception:  # noqa: BLE001 - the marker is written; the backend restarts later
+        logger.warning("could not restart the backend of %r after its marker", name, exc_info=True)
+    return None

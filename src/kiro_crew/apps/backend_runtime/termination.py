@@ -25,13 +25,17 @@ from kiro_crew.apps.backend_runtime.pidfile import (
 from kiro_crew.apps.backend_runtime.ports import _allocated_ports
 from kiro_crew.apps.backend_runtime.probe import _health_probe
 from kiro_crew.apps.backend_runtime.tracking import (
+    _LIFECYCLE_START,
     _LIFECYCLE_STOP,
     AppProcess,
     _advance_lifecycle_locked,
     _health_reconcile_lock,
+    _lifecycle_generation,
     _lock,
     _processes,
     _restart_attempts,
+    _stop_transition,
+    app_lifecycle_lock,
 )
 from kiro_crew.sel import sel
 from kiro_crew.session_pid import group_vouching_available, signal_orphaned_spawn_group
@@ -360,32 +364,75 @@ def stop_app_backend(
     tracking restored instead, so the caller can retry. Only a caller enforcing a
     withdrawn trust ceiling needs that, and it pays for the probe.
     """
-    # Teardown participates in the health serialization, so the pop cannot land in the
-    # middle of a reconcile. Without this, a watcher that had already passed its identity
-    # check could still be inside `_gate_mcp_registration` when the caller's subsequent
-    # `deregister_app` scrubs — and its write would land AFTER, restoring the dead url
-    # this whole gate exists to keep out of mcp.json. Holding it across the pop makes the
-    # two mutually exclusive: either the reconcile completes and this pop follows it (the
-    # caller's scrub then wins), or this pop lands first and the reconcile's identity
-    # check fails. Lock order matches `_set_backend_health`: reconcile lock, then `_lock`.
-    with _health_reconcile_lock:
-        with _lock:
-            if _expected is not None and _processes.get(app_name) is not _expected:
-                return False
-            _advance_lifecycle_locked(app_name, _LIFECYCLE_STOP)
-            ap = _processes.pop(app_name, None)
-            _allocated_ports.pop(app_name, None)
-            _restart_attempts.pop(app_name, None)
-        # Keep cleanup inside the lifecycle transition's serialization. A later explicit
-        # start cannot record its successor between the pop and this identity check.
-        if ap is not None and ap.proc is not None:
-            _forget_app_pid_if(app_name, ap.pid, ap.pid_start_time)
-        else:
-            _forget_app_pid(app_name)
+    # The whole stop is one operation under the app's lifecycle lock: another start, stop or
+    # restart of this app waits for it and reads what it left (see ``app_lifecycle_lock``).
+    with app_lifecycle_lock(app_name):
+        # Teardown participates in the health serialization, so the pop cannot land in the
+        # middle of a reconcile. Without this, a watcher that had already passed its identity
+        # check could still be inside `_gate_mcp_registration` when the caller's subsequent
+        # `deregister_app` scrubs — and its write would land AFTER, restoring the dead url
+        # this whole gate exists to keep out of mcp.json. Holding it across the pop makes the
+        # two mutually exclusive: either the reconcile completes and this pop follows it (the
+        # caller's scrub then wins), or this pop lands first and the reconcile's identity
+        # check fails. Lock order matches `_set_backend_health`: reconcile lock, then `_lock`.
+        with _health_reconcile_lock:
+            with _lock:
+                if _expected is not None and _processes.get(app_name) is not _expected:
+                    return False
+                ap = _processes.get(app_name)
+                previous = _lifecycle_generation.get(app_name, (0, _LIFECYCLE_START))
+                _stop_transition.value = (
+                    previous,
+                    _advance_lifecycle_locked(app_name, _LIFECYCLE_STOP),
+                )
+                # The slot is not left empty while the exit is awaited: a STOPPING placeholder
+                # keeps it, so readers (the process list, the health watch) see a backend that
+                # is stopping, and a start that raced in cannot see "nothing running".
+                placeholder: AppProcess | None = None
+                if ap is not None:
+                    held: AppProcess = _facade()._stopping_reservation(app_name, ap.port)
+                    _processes[app_name] = placeholder = held
+                _allocated_ports.pop(app_name, None)
+                _restart_attempts.pop(app_name, None)
+            if ap is None:
+                _forget_app_pid(app_name)  # nothing tracked: a stale row has no process to name
 
-    if not ap:
-        return False
+        if not ap:
+            return False
+        try:
+            return _stop_tracked_backend(app_name, ap, _retry_if_serving)
+        finally:
+            # Confirmed exit: the placeholder goes and the pidfile row with it. A refused stop
+            # put the old record back in its place (``_restore_refused``): that record stays
+            # and so does its row, which a restart's stale-process sweep needs to find the
+            # survivor. Done inside the lifecycle transition's serialization, as the pop was:
+            # a later explicit start cannot record its successor between the pop and this
+            # identity-bound removal.
+            with _health_reconcile_lock:
+                with _lock:
+                    if _processes.get(app_name) is placeholder:
+                        _processes.pop(app_name, None)
+                    restored = _processes.get(app_name) is ap
+                if not restored:
+                    if ap.proc is not None:
+                        _forget_app_pid_if(app_name, ap.pid, ap.pid_start_time)
+                    else:
+                        _forget_app_pid(app_name)
 
+
+def _restore_refused(app_name: str, ap: AppProcess) -> None:
+    """A refused stop: the old record takes its slot back from the STOPPING placeholder."""
+    with _lock:
+        current = _processes.get(app_name)
+        if current is None or current.stopping:
+            ap.stop_refused = True  # what the next start reads: do not spawn over it
+            _processes[app_name] = ap
+        if ap.port:
+            _allocated_ports.setdefault(app_name, ap.port)
+
+
+def _stop_tracked_backend(app_name: str, ap: AppProcess, _retry_if_serving: str | None) -> bool:
+    """The signalling, waiting and verdict of ``stop_app_backend`` for the record it took."""
     if ap.proc and ap.proc.poll() is None:
         try:
             sel().log_api_access(
@@ -473,10 +520,7 @@ def stop_app_backend(
                             app_name,
                             exc,
                         )
-                    with _lock:
-                        _processes.setdefault(app_name, ap)
-                        if ap.port:
-                            _allocated_ports.setdefault(app_name, ap.port)
+                    _restore_refused(app_name, ap)
                     return False
                 if gone is False:
                     logger.warning(
@@ -498,10 +542,7 @@ def stop_app_backend(
                     # A live root is a positive survivor, which a withdrawn ceiling
                     # refuses on, as the exited-root branch below does. Only that caller
                     # gets its record back: an ordinary stop's pop ends the health watch.
-                    with _lock:
-                        _processes.setdefault(app_name, ap)
-                        if ap.port:
-                            _allocated_ports.setdefault(app_name, ap.port)
+                    _restore_refused(app_name, ap)
                 elif ap.log_fh:
                     try:
                         ap.log_fh.close()
@@ -557,10 +598,7 @@ def stop_app_backend(
                     app_name,
                     exc,
                 )
-            with _lock:
-                _processes.setdefault(app_name, ap)
-                if ap.port:
-                    _allocated_ports.setdefault(app_name, ap.port)
+            _restore_refused(app_name, ap)
             return False
     elif ap.proc is not None:
         # The tracked ROOT has already exited, but the record is only now being
@@ -605,10 +643,7 @@ def stop_app_backend(
                         app_name,
                         exc,
                     )
-                with _lock:
-                    _processes.setdefault(app_name, ap)
-                    if ap.port:
-                        _allocated_ports.setdefault(app_name, ap.port)
+                _restore_refused(app_name, ap)
                 return False
             if gone is False:
                 logger.warning(
@@ -637,10 +672,7 @@ def stop_app_backend(
             except Exception as exc:
                 logger.debug("SEL audit failed for rejected_no_pids %s: %s", app_name, exc)
             # Restore tracking so a retry is possible after re-adoption
-            with _lock:
-                _processes.setdefault(app_name, ap)
-                if ap.port:
-                    _allocated_ports.setdefault(app_name, ap.port)
+            _restore_refused(app_name, ap)
             return False
         try:
             # PID-reuse guard: signal a recorded PID only when its live
@@ -756,10 +788,7 @@ def stop_app_backend(
                 exc,
             )
             # Restore tracking so a retry is possible
-            with _lock:
-                _processes.setdefault(app_name, ap)
-                if ap.port:
-                    _allocated_ports.setdefault(app_name, ap.port)
+            _restore_refused(app_name, ap)
             return False
         if _retry_if_serving is not None and _health_probe(ap.port, _retry_if_serving).healthy:
             # AMBIGUOUS observation, resolved by the caller who cares.
@@ -797,10 +826,7 @@ def stop_app_backend(
                     app_name,
                     exc,
                 )
-            with _lock:
-                _processes.setdefault(app_name, ap)
-                if ap.port:
-                    _allocated_ports.setdefault(app_name, ap.port)
+            _restore_refused(app_name, ap)
             return False
 
     if ap.proc:

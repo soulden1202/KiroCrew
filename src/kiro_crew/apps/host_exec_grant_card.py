@@ -255,6 +255,7 @@ async def _ask(app: str, state: Any, slot: str, text: str, purpose: str) -> bool
 async def _ask_once(app: str, state: Any, slot: str, text: str, purpose: str) -> bool:
     """Raise the card, wait for it, and write the grant on the owner's yes."""
     from kiro_crew.apps import host_exec_grants
+    from kiro_crew.executors import subprocess_executor
 
     # An earlier card may have written the grant while this call awaited its checks.
     if await asyncio.to_thread(host_exec_grants.host_exec_granted, app):
@@ -286,6 +287,11 @@ async def _ask_once(app: str, state: Any, slot: str, text: str, purpose: str) ->
     if result != "allowed":
         _audit(app, result, resources=resources, error=error)
         return False
+    # The record lock is released: a backend spawned before this marker is replaced, off
+    # the loop, so its next spawn gets the gateway origin and a masked key.
+    await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), host_exec_grants.restart_backend_that_predates_marker, app
+    )
     return True
 
 
@@ -337,5 +343,10 @@ async def request_grant(
     try:
         granted = await asyncio.wait_for(asyncio.shield(task), wait)
     except asyncio.TimeoutError:
+        # The owner may have said yes while this call waited: the grant is written before
+        # the backend restart that follows it, and that restart keeps running (the task is
+        # shielded). A grant that stands is answered as granted, not as a card still open.
+        if await asyncio.to_thread(host_exec_grants.host_exec_granted, app):
+            return GRANTED
         return ASKED
     return GRANTED if granted else ""

@@ -430,6 +430,46 @@ async def test_a_grant_that_cannot_be_written_says_so(
     ]
 
 
+@pytest.mark.asyncio
+async def test_the_owners_yes_replaces_an_earlier_backend_off_the_loop_and_outside_the_lock(
+    tmp_path, state, enabled, rows, monkeypatch
+) -> None:
+    """The card's grant restarts a backend spawned without the marker, after the write."""
+    import threading
+
+    from kiro_crew.apps import manager_records
+
+    loop_thread = threading.get_ident()
+    seen: list[tuple[int, int, bool]] = []
+
+    def _restart(name: str) -> None:
+        held = getattr(manager_records._record_lock_state, "held", {}).get(name, 0)
+        seen.append((threading.get_ident(), held, host_exec_granted(name)))
+
+    monkeypatch.setattr(host_exec_grants, "restart_backend_that_predates_marker", _restart)
+    task = _ask(tmp_path, state)
+    card = await _card(state)
+    assert await _decide(state, card, "approve", owner_principal()) == 200
+    assert await await_until(task, what="the call") == "granted"
+
+    assert len(seen) == 1
+    thread, held, granted = seen[0]
+    assert thread != loop_thread  # off the event loop
+    assert held == 0  # the record lock is released
+    assert granted is True  # the marker is on disk: the new spawn reads it
+
+
+@pytest.mark.asyncio
+async def test_a_refused_card_restarts_nothing(tmp_path, state, enabled, rows, monkeypatch) -> None:
+    restarts: list[str] = []
+    monkeypatch.setattr(host_exec_grants, "restart_backend_that_predates_marker", restarts.append)
+    task = _ask(tmp_path, state)
+    card = await _card(state)
+    assert await _decide(state, card, "reject", owner_principal()) == 200
+    assert await await_until(task, what="the call") == ""
+    assert restarts == []
+
+
 # ── an answer only the owner gives ──────────────────────────────────────────
 
 
@@ -667,3 +707,48 @@ async def test_the_card_lines_are_checked_before_anything_is_read(
         )
     assert state._pending_approvals == {}
     assert rows == []
+
+
+@pytest.mark.asyncio
+async def test_an_approved_card_whose_restart_outlasts_the_wait_answers_granted(
+    tmp_path, state, enabled, rows, monkeypatch
+) -> None:
+    """The grant is written before the backend restart: the deadline passing in between is not 'asked'."""
+    import threading
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_restart(_name: str) -> None:
+        entered.set()
+        release.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(host_exec_grants, "restart_backend_that_predates_marker", slow_restart)
+    deadline = asyncio.Event()
+
+    class _Asyncio:
+        """The module's ``asyncio``, with a wait whose deadline the test decides."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(asyncio, name)
+
+        @staticmethod
+        async def wait_for(awaitable: Any, timeout: Any) -> Any:
+            await deadline.wait()
+            awaitable.cancel()  # the card's own task is shielded and keeps running
+            raise asyncio.TimeoutError
+
+    monkeypatch.setattr(host_exec_grant_card, "asyncio", _Asyncio())
+    try:
+        call = _ask(tmp_path, state)
+        card = await _card(state)
+        assert await _decide(state, card, "approve", owner_principal()) == 200
+        await async_wait_until(lambda: entered.is_set())  # granted on disk, restart running
+        assert host_exec_granted(APP) is True
+
+        deadline.set()  # the caller's wait ends during the restart
+
+        assert await await_until(call, what="the call") == "granted"
+    finally:
+        release.set()

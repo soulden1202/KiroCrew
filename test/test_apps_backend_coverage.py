@@ -115,6 +115,7 @@ def test_lifecycle_mutation_is_confined_to_declared_owners() -> None:
             "_await_inflight_spawn",
             "_clear_failed_spawn_state",
             "_restart_exited_backend",
+            "_restore_refused",
             "_settle_superseding_start",
             "_start_app_backend",
             "_start_app_backend_body",

@@ -379,8 +379,24 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         # Register resources if gateway-managed
         if resources == "gateway":
             reg = await _register_app_off_loop(name)
-            backend = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), start_app_backend, name
+            # A backend this gateway spawned while the app held no owner-enable marker has no
+            # origin and a readable key: it is stopped so the start below reads the marker
+            # (this enable has written it, or the owner did on the app's grant card).
+            from kiro_crew.apps.host_exec_grants import (
+                StopResult,
+                stop_backend_that_predates_marker,
+            )
+
+            stop_result = await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), stop_backend_that_predates_marker, name
+            )
+            # A refused stop keeps the old backend tracked: nothing starts beside it.
+            backend = (
+                None
+                if stop_result is StopResult.REFUSED
+                else await asyncio.get_running_loop().run_in_executor(
+                    subprocess_executor(), start_app_backend, name
+                )
             )
             # MCP re-registration is HEALTH-GATED and happens inside start_app_backend,
             # not here. register_app ran before the backend was up, so an HTTP MCP server
@@ -401,7 +417,11 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                 resp["backend"] = backend.to_dict()
             # A native-Windows exec backend is refused with the same None as "no
             # backend"; name the refusal so the enable does not read as a clean start.
-            backend_refused = await _backend_platform_refusal(name, backend)
+            backend_refused = (
+                "the earlier backend did not stop, so it was left running as it is"
+                if stop_result is StopResult.REFUSED
+                else await _backend_platform_refusal(name, backend)
+            )
             if backend_refused:
                 resp["backend_refused"] = backend_refused
 

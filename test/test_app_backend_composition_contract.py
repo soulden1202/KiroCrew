@@ -243,6 +243,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "app_declared_mask_targets",
     "app_declared_readonly_targets",
     "app_deps_dir",
+    "app_setup_mask_targets",
     "app_dir",
     "app_enabled_state",
     "app_execution_denied",
@@ -326,6 +327,7 @@ FACADE_CALL_SITES: frozenset[tuple[str, str, str]] = frozenset(
         ("restart", "_restart_exited_backend", "_start_app_backend"),
         ("restart", "_restart_exited_backend", "_starting_reservation"),
         ("restart", "revive_lost_app_backends", "_start_app_backend"),
+        ("termination", "stop_app_backend", "_stopping_reservation"),
         ("restart", "revive_lost_app_backends", "exec_backend_platform_refusal"),
         ("startup", "_start_backends_concurrently", "start_app_backend"),
     }
@@ -333,7 +335,8 @@ FACADE_CALL_SITES: frozenset[tuple[str, str, str]] = frozenset(
 
 #: Every function the facade defines for the backend: the spawn transaction and the
 #: entry-point helpers only it uses, the STARTING reservation it and the restart
-#: publish (so every record construction stays in the facade), and ``_pid_alive``. Repository guards read the
+#: publish and the STOPPING reservation a stop publishes (so every record construction stays
+#: in the facade), and ``_pid_alive``. Repository guards read the
 #: spawn in ``backend.py`` by path -- ``_start_app_backend_body`` in
 #: ``test_internal_python_isolation.py``, ``_resolve_nvm_path`` in
 #: ``test_spawn_audit.py``, ``_pid_alive`` in ``test_windows_kill_probe_audit.py``, and
@@ -345,6 +348,7 @@ FACADE_RESIDENTS: frozenset[str] = frozenset(
         "start_app_backend",
         "_start_app_backend",
         "_starting_reservation",
+        "_stopping_reservation",
         "_clear_failed_spawn_state",
         "_start_app_backend_body",
         "_resolve_nvm_path",

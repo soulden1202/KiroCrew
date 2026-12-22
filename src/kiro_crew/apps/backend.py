@@ -28,6 +28,7 @@ import sys as _sys
 import time
 import typing as _typing
 import uuid
+import weakref  # noqa: F401 -- served through the facade like the tracking module's own
 from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
@@ -46,6 +47,7 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.setup_mask import app_setup_mask_targets
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
     KIROCREW_SPAWN_INSTANCE_ENV,
@@ -58,7 +60,7 @@ from kiro_crew.owner_only_files import ensure_directory as _ensure_directory
 from kiro_crew.owner_only_files import (
     open_log_for_append_owner_only as _open_log_for_append_owner_only,
 )
-from kiro_crew.sandbox import (
+from kiro_crew.sandbox import (  # noqa: F401 -- app_backend_secret_mask_targets stays in the surface
     RLIMIT_PROFILE_BUILD,
     RLIMIT_PROFILE_TOOL,
     app_backend_secret_mask_targets,
@@ -72,6 +74,7 @@ from kiro_crew.sandbox import (
     wrap_argv,
 )
 from kiro_crew.sel import sel
+from kiro_crew.sel import sel_hmac_key_path as _sel_hmac_key_path
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # ``importlib.reload`` of this module re-executes it in its existing namespace, and the
@@ -110,22 +113,29 @@ from kiro_crew.apps.backend_runtime.supervision import (  # noqa: E402
     _start_adopted_health_watch,
     _start_health_supervisor,
 )
-from kiro_crew.apps.backend_runtime.termination import (  # noqa: E402
+from kiro_crew.apps.backend_runtime.termination import (  # noqa: E402, F401
     _drain_exited_root_tree,
     _own_spawned_tree,
+    _restore_refused,
+    _stop_tracked_backend,
     _terminate_retired_spawn,
 )
-from kiro_crew.apps.backend_runtime.tracking import (  # noqa: E402
+from kiro_crew.apps.backend_runtime.tracking import (  # noqa: E402, F401 -- _stop_transition is served through the facade
     _LIFECYCLE_START,
     AppProcess,
     _advance_lifecycle_locked,
+    _app_lifecycle_locks,
+    _app_lifecycle_locks_guard,
     _await_inflight_spawn,
     _health_reconcile_lock,
     _lifecycle_generation,
     _lock,
     _processes,
+    _public_start_generation,
     _spawn_publication_owner,
+    _stop_transition,
     app_backend_lifecycle_flock,
+    app_lifecycle_lock,
 )
 
 logger = logging.getLogger(__name__)
@@ -376,6 +386,16 @@ def _starting_reservation(app_name: str) -> AppProcess:
     return AppProcess(app_name=app_name, starting=True, started_at=time.time())
 
 
+def _stopping_reservation(app_name: str, port: int) -> AppProcess:
+    """A STOPPING record that holds *app_name*'s slot while a stop waits for the exit.
+
+    It names no process. A start that finds it waits for the stop to settle (the old record
+    is back when the stop is refused, the slot is free when it is confirmed), so no second
+    backend is spawned beside one that is still shutting down.
+    """
+    return AppProcess(app_name=app_name, port=port, stopping=True)
+
+
 def start_app_backend(app_name: str) -> AppProcess | None:
     """Start an app's backend process if it declares one.
 
@@ -384,19 +404,31 @@ def start_app_backend(app_name: str) -> AppProcess | None:
     # This public entry point represents an explicit enable/boot-reconcile start. It
     # supersedes an older stop racing a health-driven restart. The restart itself calls
     # the internal entry point below so it does not manufacture a lifecycle transition.
-    with _health_reconcile_lock:
-        with _lock:
-            _advance_lifecycle_locked(app_name, _LIFECYCLE_START)
-    return _start_app_backend(app_name)
+    with app_lifecycle_lock(app_name):
+        with _health_reconcile_lock:
+            with _lock:
+                started_at = _advance_lifecycle_locked(app_name, _LIFECYCLE_START)
+    # A stop that lands before this start decides what to do cancels it: the decision
+    # compares the generation this start made, so a newer stop is never undone by it.
+    token = _public_start_generation.set(started_at)
+    try:
+        return _start_app_backend(app_name)
+    finally:
+        _public_start_generation.reset(token)
 
 
 def _start_app_backend(
-    app_name: str, *, _untracked_at: tuple[int, str] | None = None
+    app_name: str,
+    *,
+    _untracked_at: tuple[int, str] | None = None,
 ) -> AppProcess | None:
     """Single-flight spawn implementation without an external lifecycle transition.
 
     ``_untracked_at`` (the backstop's snapshot) spawns only while the app is still
     untracked at that lifecycle generation, checked under the reservation's own lock.
+    A public start (``_public_start_generation``) starts nothing once a later stop is the
+    app's lifecycle state (a later start does not cancel it): a stop that arrived while this start waited for the app's
+    lifecycle lock (behind a stop or a restart) is never undone by it.
     """
     manifest = get_app_manifest(app_name)
     if not manifest or not manifest.backend.entryPoint:
@@ -405,7 +437,16 @@ def _start_app_backend(
     await_inflight = False
     spawn_placeholder: AppProcess | None = None
     exited: AppProcess | None = None
-    with _lock:
+    # The decision runs under the app's lifecycle lock: a stop or restart in progress
+    # finishes first (the slot is then empty, or the old record is back), and this reads
+    # the state it left. The spawn itself is not under the lock.
+    started_at = _public_start_generation.get()
+    _public_start_generation.set(None)  # a restart this start makes is not held to it
+    with app_lifecycle_lock(app_name), _lock:
+        if started_at is not None:
+            now = _lifecycle_generation.get(app_name, (0, _LIFECYCLE_START))
+            if now[0] > started_at[0] and now[1] != _LIFECYCLE_START:
+                return None  # a stop came after this start asked: it is not undone
         if _untracked_at is not None and (
             app_name in _processes
             or _lifecycle_generation.get(app_name, (0, _LIFECYCLE_START)) != _untracked_at
@@ -413,6 +454,11 @@ def _start_app_backend(
             return None
         if app_name in _processes:
             existing = _processes[app_name]
+            if existing.stop_refused:
+                # A stop of this backend was refused and its record put back: something it
+                # started may still be serving, so nothing is spawned beside it.
+                logger.info("App %s backend stop was refused; not starting beside it", app_name)
+                return existing
             # Already running (spawned proc alive, OR an adopted external instance) — reuse.
             if existing.proc and existing.proc.poll() is None:
                 logger.info("App %s backend already running (pid %d)", app_name, existing.pid)
@@ -458,6 +504,7 @@ def _start_app_backend(
     # run the body, and clean every failed/retired reservation before release. A
     # successor can reserve only after that cleanup is complete.
     flock_entered = False
+    result: AppProcess | None = None
     try:
         with app_backend_lifecycle_flock(app_name):
             flock_entered = True
@@ -483,13 +530,30 @@ def _start_app_backend(
                 raise
             if result is None:
                 _clear_failed_spawn_state(app_name, spawn_placeholder)
-            return result
     except Exception:
         # If flock acquisition itself failed, no successor was serialized behind
         # this call. Identity/value checks still prevent clearing another caller.
         if not flock_entered:
             _clear_failed_spawn_state(app_name, spawn_placeholder)
         raise
+    if result is not None and result.started_without_marker:
+        # The owner may have enabled the app while this spawn ran (an npm install can take
+        # minutes): the child was built without the gateway origin and with the key
+        # readable. It is published as it is and replaced here, after the lifecycle lock is
+        # released, through the confirmed-stop path. Every start comes through here (a
+        # public start, a crash restart, the backstop), and a marker written after this read
+        # finds the published record and replaces it itself.
+        from kiro_crew.apps.host_exec_grants import restart_backend_that_predates_marker
+
+        replacement = restart_backend_that_predates_marker(app_name)
+        if replacement is not None:
+            return replacement
+        # After a confirmed stop the replacement's answer stands, None included. The record
+        # this start published is returned only while it is still tracked (nothing was
+        # stopped: not needed, or refused).
+        with _lock:
+            return result if _processes.get(app_name) is result else None
+    return result
 
 
 def _clear_failed_spawn_state(app_name: str, spawn_placeholder: AppProcess) -> None:
@@ -891,9 +955,24 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # only; no app-specific env is set here. The host rules are
     # ``gateway_origin.loopback_gateway_origin``'s, shared with ``AppContext``.
     gateway_origin = _loopback_gateway_origin()
+    # The origin is only usable with the app token, and the gateway mints that only for an
+    # app that holds the owner-enable marker (``token_auth.validate_app_secret``). An app
+    # enabled before the marker existed has none, so its origin would lead every call to a
+    # 403: leave it out, the same dormancy as a non-loopback bind, and say so.
+    # circular import: host_exec_grants -> manager -> backend
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
+
+    _no_marker = bool(gateway_origin) and not host_exec_granted(app_name)
+    if _no_marker:
+        logger.warning(
+            "App %s has no owner-enable marker: omitting KIROCREW_GATEWAY_ORIGIN, so its "
+            "audit rows are written in-process and its SEL key stays readable",
+            app_name,
+        )
+        gateway_origin = ""
     if gateway_origin:
         env["KIROCREW_GATEWAY_ORIGIN"] = gateway_origin
-    else:
+    elif not _no_marker:
         bound_host_env = os.environ.get("KIROCREW_BOUND_HOST", "").strip()
         # Dormancy is the DESIGNED outcome here, so the operator must be able
         # to see it: an app that declares notification channels but gets no
@@ -1021,8 +1100,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 sandboxed_npm, _ = wrap_argv(
                     [npm_bin, "install", "--production", "--no-audit", "--no-fund"],
                     mode="standard",
-                    # Lifecycle scripts (postinstall) are third-party code.
-                    extra_hidden_dirs=app_backend_secret_mask_targets(),
+                    # Lifecycle scripts (postinstall) are third-party code: no gateway
+                    # secret file and no audit signing key.
+                    extra_hidden_dirs=app_setup_mask_targets(),
                 )
                 sandboxed_npm = cgroup_scope_argv(sandboxed_npm)  # cgroup DoS ceiling
                 npm_path = _npm_child_path(node_bin, install_env.get("PATH", ""))
@@ -1279,6 +1359,24 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         _cache_target = str(policy_cache_dir())
         if not carveout_shadowed_by_foreign_mask(_cache_target):
             _visible = _visible + (_cache_target,)
+    # The gateway's secret files stay readable by a running backend (an app such as Crew
+    # Tunnel mints its owner token from them; see the dashboard-token-auth spec, "App
+    # backends mint through the local secret").
+    # The SEL MAC key is hidden from every app backend that can reach the gateway's
+    # ``_sel`` route, builtin or not: the tier leaves ``trust/`` readable for in-sandbox
+    # tools, and such a backend writes its audit rows through the route
+    # (``apps/sel_client.py``) instead. An OS mask, so a backend that clears its own spawn
+    # marker still cannot read the key. The condition is ``sel_client.from_env``'s: a
+    # backend with no origin (no valid bound port, or a gateway bound to a specific
+    # interface) or no secret has no route, so it keeps the real writer and the key rather
+    # than losing every audit row.
+    _sel_route = bool(env.get("KIROCREW_GATEWAY_ORIGIN") and env.get("KIROCREW_PROXY_SECRET"))
+    if not _sel_route:
+        logger.warning(
+            "App %s: no gateway route for audit rows (no origin or secret); "
+            "its SEL key stays readable",
+            app_name,
+        )
     spawn_argv = cmd
     if _cache_visible:
         # A sandbox.min_level floor can raise this spawn to a tier whose launcher scrubs
@@ -1293,7 +1391,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         }
         spawn_argv = _with_post_scrub_markers(cmd, _markers)
     sandboxed_cmd, cleanup_path = wrap_argv(
-        spawn_argv, mode="standard", extra_visible_dirs=_visible
+        spawn_argv,
+        mode="standard",
+        extra_hidden_dirs=(str(_sel_hmac_key_path()),) if _sel_route else (),
+        extra_visible_dirs=_visible,
     )
     _unconfined = list(sandboxed_cmd) == list(spawn_argv)
     if _unconfined:
@@ -1471,6 +1572,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         started_at=time.time(),
         log_path=str(log_path),
         gateway_started=True,
+        started_without_marker=_no_marker,
         admitted_builtin=_admitted_builtin,
         spawn_instance=spawn_instance,
         forking_sandbox_launcher=_forking_sandbox_launcher,
