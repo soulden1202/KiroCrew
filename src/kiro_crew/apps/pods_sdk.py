@@ -52,6 +52,14 @@ Kit level 79):
   internal caller and a missing request are each refused. The token is returned for that
   one response and is never logged or kept.
 
+* runs the pod CLI in the gateway on :meth:`AppPodsSDK.cli` (level 105), only where pods
+  are detached processes with no service manager (``pods_cli.required``), so the app's
+  sandboxed spawn can neither start a pod outside the sandbox nor read a pod's identity.
+  Only the calls ``pods_cli.admission`` admits run; ``restart`` first compares the pin
+  with ``expected_checkout``. Each writes one ``pod.cli`` row, and both output streams
+  take the app credential pass. ``apps/pods_cli.py`` says what that runs outside the
+  sandbox.
+
 It is gateway-only: the sandboxed backend has no context, so nothing in the backend SDK
 names it, and a pod still refuses a mint from a caller outside its gateway's namespaces
 (``member_owner_token_refused``). It adds no route and no MCP tool.
@@ -115,6 +123,11 @@ NOT_OWNER = "not_owner"
 OWNERSHIP_UNPROVEN = "ownership_unproven"
 #: Failed: the pod could not be reached or answered with no usable reply.
 POD_FAILED = "pod_failed"
+#: Refused by :meth:`AppPodsSDK.cli`: pods here are service-manager units, which the
+#: app's sandboxed spawn reaches (``pods_cli.NOT_REQUIRED``).
+CLI_NOT_REQUIRED = "not_required"
+#: Refused by :meth:`AppPodsSDK.cli`: a call ``pods_cli.admission`` does not admit.
+CLI_NOT_ADMITTED = "not_admitted"
 
 #: The only methods :meth:`AppPodsSDK.api` sends, compared as exact ``str`` values.
 READ_METHODS = ("GET", "HEAD")
@@ -132,6 +145,7 @@ MAX_POD_WORKERS = 4
 
 _OP_API = "pod.api"
 _OP_TOKEN = "pod.token"
+_OP_CLI = "pod.cli"
 
 
 class AppPodRefused(PermissionError):
@@ -427,6 +441,72 @@ class AppPodsSDK:
         finally:
             _audit(self._app_name, row)
 
+    # ── the pod CLI, where the sandbox cannot reach pods (level 105) ──
+
+    def cli_required(self) -> bool:
+        """Whether this host's pod CLI calls must go through :meth:`cli`.
+
+        True only where pods are detached processes (no ``systemd --user``): there a
+        sandboxed CLI can neither start a pod outside the sandbox nor read a pod's
+        process identity. Elsewhere the app keeps its sandboxed spawn.
+        """
+        from kiro_crew.apps import pods_cli
+
+        return pods_cli.required()
+
+    async def cli(
+        self, args: list[str], *, timeout: int, expected_checkout: str | None = None
+    ) -> tuple[int, str, str]:
+        """Run ``kirocrew pod <args>`` in the gateway: ``(returncode, stdout, stderr)``.
+
+        Only where :meth:`cli_required` is True, and only for a call
+        ``pods_cli.admission`` admits (``ls``, ``status``, ``logs``, ``down`` with
+        ``--expect-checkout``, ``up`` with ``--checkout`` and ``--no-token``,
+        ``restart`` with *expected_checkout*, which must be the pod's pin). Both
+        streams take the app credential pass. *timeout* is 1 to
+        ``pods_cli.MAX_TIMEOUT_SECS`` seconds; a call that runs out answers ``-1``.
+        Raises :class:`AppPodRefused` with nothing run.
+        """
+        return await _on_pod_pool(self._cli, args, timeout, expected_checkout)
+
+    def _cli(self, args: Any, timeout: Any, expected_checkout: Any) -> tuple[int, str, str]:
+        from kiro_crew.apps import pods_cli
+        from kiro_crew.apps.app_redaction import redacted_for_app
+
+        verb = args[0] if isinstance(args, list) and args and isinstance(args[0], str) else ""
+        name = args[1] if verb != "ls" and isinstance(args, list) and len(args) > 1 else ""
+        shown = f"verb={verb[:16] or '<invalid>'} name={str(name)[:64] or '-'}"
+        row = _Row(_OP_CLI, shown)
+        try:
+            if not pods_cli.required():
+                raise _refuse(row, CLI_NOT_REQUIRED, "this host's service manager runs pods")
+            refusal = grant_refusal(self._app_name)
+            if refusal:
+                raise _refuse(row, refusal)
+            if type(timeout) is not int or not 1 <= timeout <= pods_cli.MAX_TIMEOUT_SECS:
+                raise _refuse(row, INVALID_ARGUMENT, "timeout is not 1 to 600 seconds")
+            why = pods_cli.admission(args, expected_checkout)
+            if why:
+                raise _refuse(row, CLI_NOT_ADMITTED, why)
+            argv = list(args)
+            if verb == "restart":
+                reason = pods_cli.pin_refusal(args[1], str(expected_checkout))
+                if reason:
+                    raise _refuse(row, CHECKOUT_MISMATCH, reason)
+                # Compared again by the child under the pod's lock, before it stops anything.
+                argv += ["--expect-checkout", str(expected_checkout)]
+            rc, stdout, stderr = pods_cli._spawn_cli(argv, timeout)
+            row.resources = f"{shown} rc={rc}"
+            row.outcome, row.error = ("allowed", "") if rc == 0 else ("failure", f"rc={rc}")
+            return rc, redacted_for_app(stdout), redacted_for_app(stderr)
+        except AppPodRefused:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unforeseen failure is still one row
+            row.outcome, row.error = "failure", type(exc).__name__
+            raise AppPodFailed(f"pod cli failed ({type(exc).__name__})") from None
+        finally:
+            _audit(self._app_name, row)
+
     # ── the owner's sign-in token ──
 
     async def mint_token(self, name: str, *, expected_checkout: str, request: Any) -> PodSignIn:
@@ -528,6 +608,8 @@ class AppPodsSDK:
 __all__ = [
     "APP_TOKEN",
     "CHECKOUT_MISMATCH",
+    "CLI_NOT_ADMITTED",
+    "CLI_NOT_REQUIRED",
     "CREDENTIAL_ROUTE",
     "HOLD_BUDGET_SECS",
     "INVALID_ARGUMENT",
