@@ -17836,8 +17836,8 @@ is found by its id, so a rename by the owner is followed. The default agent is r
 (`member_is_default`). A member id no roster record carries (the owner deleted the Bot)
 answers `False`.
 
-**Turns.** `run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` runs one turn
-of the app's own Bot and returns its reply. Each part is the answer to a way #45515's member
+**Turns.** `run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0,
+max_credits=None)` runs one turn of the app's own Bot and returns its reply. Each part is the answer to a way #45515's member
 turns failed review:
 
 - *Its own session, under the Bot's thread.* The key is the Bot's private-store thread key
@@ -17902,6 +17902,25 @@ turns failed review:
   under either name denies, and a call is approved without asking only when both names
   approve it. So neither the name the app gave its Bot nor the agent it runs can loosen a
   profile bound to the other.
+- *A soft credit cap.* `max_credits` (a number above 0, else `invalid_max_credits`) gives
+  the turn the pooled task's `TaskControls` (§32a), bound to its session once `verify_open`
+  passed; without it the turn has none and streams as before. The harness reports credits
+  when a prompt ends, so a running prompt is not cut and the turn can pass the cap; at the
+  cap the turn is cancelled, a permission request is refused, and `MemberTurnReply.stopped`
+  is `"max_credits"`. It says the cap was reached, so a turn whose answer was finished
+  reads the same, where `POST /v1/responses` reads `completed`. It is no limit on the
+  total cost: a sub-agent the turn started spends on its own session and is not counted.
+  **With a cap, there is no automatic retry after an error**
+  (`credit_math.single_attempt`, the question `POST /v1/responses` asks too):
+  `stream_and_collect(single_attempt=True)` sends the text once and raises the first error,
+  a busy or transient one, a rejected model and a call that timed out included. The
+  exception carries what the turn was billed as `usage` (`{"credits": n}`, `None` for
+  nothing), and the app decides whether to run it again. A worker on a harness outside `ACP_BACKENDS_BILL_CREDITS`
+  is refused before its session opens (`credits_unreported`), since the cap would never be
+  reached. The harness can change while the turn waits, so `verify_open` asks the opened
+  session's provider again (`agent_launch.provider_bills_credits`, the check
+  `POST /v1/responses` makes too) and refuses with the same code before anything is sent.
+  A turn with no cap that raises reports no usage.
 
 The text is the whole prompt, as for `ctx.turns.run`; the Bot's rules and memory are not
 assembled into it, and the turn writes no row to the Bot's thread transcript.

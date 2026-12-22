@@ -217,6 +217,7 @@ async def stream_and_collect(
     trust_reads: Callable[[], bool] | None = None,
     on_deny_hit: Callable[[str, str, bool], None] | None = None,
     agent_started: bool = False,
+    single_attempt: bool = False,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -291,6 +292,11 @@ async def stream_and_collect(
             retried in-place with bounded backoff. Set False from callers that
             already own an outer transient-retry loop, so the inner arm doesn't
             compound their attempts (retry-layer amplification).
+        single_attempt: Send *message* once and raise the first error, whatever the other
+            retry arguments say: no busy, transient, fallback or rejected-model retry, and
+            a call's own silence timer raises ``AcpTimeoutError`` in place of the
+            continuation. For a caller that decides itself whether to ask again
+            (a turn with a credit cap, ``credit_math.single_attempt``).
         max_turns: Optional cap on tool-call iterations per prompt. When reached,
             the event loop breaks and returns whatever text has been collected.
             None (default) means no limit.
@@ -381,8 +387,9 @@ async def stream_and_collect(
     Returns:
         The complete response text.
     """
-    if agent_started:
-        # Nothing to send again: a retry would read no turn and replay nothing.
+    if agent_started or single_attempt:
+        # Nothing to send again (a retry of a turn the agent started would read no turn
+        # and replay nothing), or nothing the caller lets it send again.
         retry_transient = False
     # Tool calls a native sub-agent made this turn (read with *deny_waivers* or
     # *on_deny_hit*, so a child's refusal is never offered as the agent's own).
@@ -693,6 +700,11 @@ async def stream_and_collect(
                         if timed_out_sent < STOP_RECOVERY_MAX_RETRIES
                         else ""
                     )
+                    if follow_up and single_attempt:
+                        raise AcpTimeoutError(
+                            _join_continued(continued_text, result_text),
+                            message="A tool call timed out before the turn finished",
+                        )
                     if follow_up:
                         # A call's own silence timer ended this prompt: its
                         # completion is not the turn's. Once the stream has run
@@ -742,12 +754,10 @@ async def stream_and_collect(
 
             # ── Case 1: prompt-busy (provider mid-turn) — cancel + retry. ──
             if busy:
-                if attempt >= _PROMPT_BUSY_RETRIES:
+                if single_attempt or attempt >= _PROMPT_BUSY_RETRIES:
                     # Provider is permanently stuck — kill it so the next
                     # get_or_create cold-starts a fresh process.
-                    logger.warning(
-                        "Prompt busy after %d retries, shutting down provider", _PROMPT_BUSY_RETRIES
-                    )
+                    logger.warning("Prompt busy after %d retries, shutting down provider", attempt)
                     try:
                         await provider.shutdown()
                     except Exception:
@@ -896,6 +906,7 @@ async def stream_and_collect(
             rejected = getattr(exc, "rejected_model", None)
             if (
                 model_fallback
+                and not single_attempt
                 and not (result_text or refusal.kept)
                 and rejected
                 and not _model_fallback_attempted

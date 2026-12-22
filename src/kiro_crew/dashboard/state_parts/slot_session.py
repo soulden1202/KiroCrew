@@ -8,7 +8,9 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
-``_created_by``, ``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
+``_created_by``, ``_created_by_sid``, ``_credit_stopped``, ``_max_credits``,
+``_request_credits``, ``_request_error``, ``_request_replied``,
+``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
@@ -311,6 +313,14 @@ def init_session_fields(self: _ChatSlot) -> None:
     # ``None`` until a turn reports any. In memory only. A ``/v1/responses`` slot runs one
     # response, so there the total is that response's usage.
     self._billed_usage = None
+    # The credit cap a ``/v1/responses`` turn asked for, whether it kept the turn from
+    # sending its next prompt, what the request's own turns were billed, whether one of
+    # them has replied, and the error one of them ended on (``turn_credit_cap``). In memory only.
+    self._max_credits = None
+    self._credit_stopped = False
+    self._request_credits = 0.0
+    self._request_replied = False
+    self._request_error = None
     #: The resolved slot key of the caller that asked for this session via the
     #: session-control create verb, or "" for a slot nobody asked for -- a
     #: person's own tab, a fork, a restore. Read by

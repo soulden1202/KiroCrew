@@ -806,9 +806,11 @@ class AgentTurnSDK:
         agent: str,
         cwd: str,
         before_open: Callable[[], Awaitable[None]],
-        verify_open: Callable[[Any], Awaitable[None]],
+        verify_open: Callable[[Any, Any], Awaitable[None]],
         timeout_secs: float | None,
         cancel_ack_secs: float,
+        controls: TaskControls | None = None,
+        single_attempt: bool = False,
     ) -> tuple[str, Any]:
         """The turn ``ctx.members.run`` runs for one of this app's own Bots; the reply and
         the ``TurnUsage`` the engine reported for it, read before the session ends.
@@ -821,13 +823,15 @@ class AgentTurnSDK:
         since the app does not choose it. *cwd* is the folder the session works in (the
         Bot's own workspace). *before_open* is awaited once the ceiling
         permits it and before the session is acquired (the Bot's execution is bound
-        there); *verify_open* is awaited with the session manager once the session is
-        held, and a refusal there releases it. Each call has a session of its own: whatever
-        the key held is ended before it opens (a turn a crash cut off left its session
-        mapped), and it is ended when the turn ends, whatever its outcome, so nothing one
-        turn was granted or said reaches another. The hook gate judges every call under the Bot's name *bot* and the agent
-        the session runs, the stricter verdict holding (``also_agent``), and a call it
+        there); *verify_open* is awaited with the session manager and the session's
+        provider once it is held, and a refusal there releases it. Each call has a session
+        of its own: whatever the key held is ended before it opens (a turn a crash cut off
+        left its session mapped), and it is ended when the turn ends, whatever its outcome,
+        so nothing one turn was granted or said reaches another. The hook gate judges every
+        call under the Bot's name *bot* and the agent the session runs, the stricter verdict holding (``also_agent``), and a call it
         does not settle asks the owner, never following the ``auto`` approval mode.
+        *controls* hold the turn's credit cap, as a pooled task's do; ``None`` for no cap.
+        A *single_attempt* turn is sent once and raises its first error.
         """
         sessions = self._manager()
         asked = await self._require_spawn_permit(key, agent, own_only=False)
@@ -846,7 +850,9 @@ class AgentTurnSDK:
             running = await self._require_recorded_agent(sessions, key, asked, own_only=False)
             if running != asked:
                 raise self._refuse(running, "the session does not run the Bot's worker")
-            await verify_open(sessions)
+            await verify_open(sessions, provider)
+            if controls is not None:
+                controls.bind(provider, key, running)
         except BaseException:
             await self._end(sessions, key)
             raise
@@ -865,9 +871,17 @@ class AgentTurnSDK:
                 cancel_ack_secs=cancel_ack_secs,
                 gate_agent=bot,
                 release=False,
+                observer=controls.observe if controls is not None else None,
+                controls=controls,
+                single_attempt=single_attempt,
             )
         finally:
-            await self._end(sessions, key)
+            try:
+                if controls is not None:
+                    # A stop's cancel settles before the session ends.
+                    await controls.close()
+            finally:
+                await self._end(sessions, key)
 
     async def _end(self, sessions: Any, key: str, *, release: bool = True) -> None:
         """Release *key*'s lease (when held) and end its session. Never raises."""
@@ -897,6 +911,7 @@ class AgentTurnSDK:
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
         controls: TaskControls | None = None,
+        single_attempt: bool = False,
     ) -> tuple[str, Any]:
         """Stream *text* on the held session *key* through the gate, admitted; the reply
         and the ``TurnUsage`` the turn's usage row read (the turn's whole billed total).
@@ -955,6 +970,7 @@ class AgentTurnSDK:
                     on_event=_on_event,
                     # The session agent's own spec PreToolUse hooks, asked first.
                     spec_hooks=SessionSpecGate(provider, key),
+                    single_attempt=single_attempt,
                     **(controls.stream_options() if controls is not None else {}),
                 )
                 # A directive tool result the reply quotes is protocol, not reply text.

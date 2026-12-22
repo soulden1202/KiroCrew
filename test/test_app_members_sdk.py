@@ -42,6 +42,7 @@ from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
 from kiro_crew.config.resolution import reset_degraded_observations
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.eventlog import service as service_mod
+from kiro_crew.llm_helpers import stream_and_collect
 from kiro_crew.mate_config import has_mate_config
 
 APP = "crew-app"
@@ -110,6 +111,11 @@ class _SessionMap:
 
 
 class _Provider:
+    def __init__(self, backend: str = "") -> None:
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+        self.capabilities = capabilities_for(backend)
+
     async def cancel(self, *, wait_ack_timeout: float = 0.0) -> str:
         return "acked"
 
@@ -129,6 +135,8 @@ class _Manager:
         self.opened: list[tuple[str, str, dict[str, Any]]] = []
         self.agents: dict[str, str] = {}
         self.on_open = on_open
+        #: The harness that serves the next session opened.
+        self.backend = ""
         self._session_map = _SessionMap(self)
 
     async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
@@ -138,7 +146,7 @@ class _Manager:
         self.live.add(key)
         if self.on_open is not None:
             await asyncio.to_thread(self.on_open, key)
-        return _Provider(), True, False
+        return _Provider(self.backend), True, False
 
     def get_agent(self, key: str) -> str:
         return self.agents.get(key, "")
@@ -1019,11 +1027,184 @@ def test_a_turns_reply_copies_with_its_id_and_usage() -> None:
     import copy
 
     reply = members_sdk.MemberTurnReply(
-        "done", response_id="resp_" + "a" * 32, usage={"credits": 2.0}
+        "done", response_id="resp_" + "a" * 32, usage={"credits": 2.0}, stopped="max_credits"
     )
     for again in (copy.copy(reply), copy.deepcopy(reply)):
         assert isinstance(again, members_sdk.MemberTurnReply) and again == "done"
         assert (again.response_id, again.usage) == (reply.response_id, reply.usage)
+        assert again.stopped == "max_credits"
+    assert members_sdk.MemberTurnReply("done").stopped == ""
+
+
+def _spends(monkeypatch, prompts: list[float]) -> None:
+    """The turn's stream: each of *prompts* ends billed that many credits."""
+    from kiro_crew import llm_helpers
+    from kiro_crew.acp.types import TurnUsage
+    from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
+
+    async def _stream(provider: Any, message: str, **kwargs: Any) -> str:
+        spent = 0.0
+        for credits in prompts:
+            spent += credits
+            provider.last_prompt_stats = SimpleNamespace(
+                to_turn_usage=lambda total=spent: TurnUsage(credits=total)
+            )
+            await kwargs["on_event"](LLMEvent(kind=EVENT_COMPLETE))
+        return "done"
+
+    monkeypatch.setattr(llm_helpers, "stream_and_collect", _stream)
+
+
+@pytest.mark.parametrize(
+    ("cap", "stopped", "cancels"),
+    [(None, "", 0), (5.0, "", 0), (2.0, "max_credits", 1), (0.5, "max_credits", 2)],
+)
+def test_a_capped_turn_says_when_it_spent_its_credits(
+    granted, turning, monkeypatch, cap, stopped, cancels
+) -> None:
+    asked: list[float] = []
+
+    async def _cancel(_self: Any, *, wait_ack_timeout: float = 0.0) -> str:
+        asked.append(wait_ack_timeout)
+        return "acked"
+
+    monkeypatch.setattr(_Provider, "cancel", _cancel)
+    _spends(monkeypatch, [1.0, 1.0])
+    member = _create()
+    sessions = _Manager()
+    kwargs = {} if cap is None else {"max_credits": cap}
+    got = _run(_sdk(manager_=sessions).run(member.member_id, "go", **kwargs))
+    # The answer is given with what it cost, over the cap or not.
+    assert (got, got.usage, got.stopped) == ("done", {"credits": 2.0}, stopped)
+    # The harness is asked to cancel what is left, once per prompt at most.
+    assert (len(asked) > 0) is (cancels > 0) and len(asked) <= cancels
+    assert sessions.events[-1] == ("destroy", _turn_key(member))
+
+
+def _scripted(monkeypatch, *prompts: Any) -> list[str]:
+    """The Bot's harness: each prompt bills one credit, then raises or completes as its
+    entry says. Answers the messages sent, through the real turn stream."""
+    from kiro_crew import llm_helpers
+    from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+    sent: list[str] = []
+    left = list(prompts)
+
+    async def _stream(self: Any, message: str, **_kwargs: Any) -> Any:
+        sent.append(message)
+        self.last_prompt_stats = SimpleNamespace(credits=1.0)
+        ends = left.pop(0)
+        if isinstance(ends, Exception):
+            raise ends
+        if ends.stop_reason == "end_turn":
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done")
+        yield ends
+
+    monkeypatch.setattr(_Provider, "stream", _stream, raising=False)
+    monkeypatch.setattr(_Provider, "shutdown", _noop, raising=False)
+    monkeypatch.setattr(llm_helpers, "stream_and_collect", stream_and_collect)
+    monkeypatch.setattr(llm_helpers, "transient_retry_delay", lambda *_a, **_k: 0.0)
+    return sent
+
+
+async def _noop(_self: Any) -> None:
+    return None
+
+
+def _failure(kind: str) -> Any:
+    from kiro_crew.acp.client import AcpError, AcpPromptBusy
+    from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+    from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
+
+    if kind == "timed-out call":
+        evidence = "idle_secs=301; silence_timer=builtin: no frame for this call in 301s"
+        return LLMEvent(
+            kind=EVENT_COMPLETE, stop_reason=STOP_REASON_TOOL_STALL, text=evidence, title="fetch"
+        )
+    if kind == "busy":
+        return AcpPromptBusy("still working")
+    return AcpError("transient error (http 5xx)", transient=True)
+
+
+@pytest.mark.parametrize("cap", [1, 100, None])
+@pytest.mark.parametrize("kind", ["transient", "busy", "timed-out call"])
+def test_a_capped_turn_is_sent_once_and_raises_its_error_with_what_it_cost(
+    granted, turning, monkeypatch, kind, cap
+) -> None:
+    """At its cap or under it. With no cap the same failure is retried."""
+    from kiro_crew.acp.client import AcpError, AcpTimeoutError
+    from kiro_crew.llm_helpers import PromptBusyExhaustedError
+    from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
+
+    answer = LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+    sent = _scripted(monkeypatch, _failure(kind), answer)
+    member = _create()
+    sessions = _Manager()
+    if cap is None:
+        got = _run(_sdk(manager_=sessions).run(member.member_id, "go"))
+        assert (got, len(sent), got.usage) == ("done", 2, {"credits": 2.0})
+        return
+    raises = {
+        "transient": AcpError,
+        "busy": PromptBusyExhaustedError,
+        "timed-out call": AcpTimeoutError,
+    }
+    with pytest.raises(raises[kind]) as caught:
+        _run(_sdk(manager_=sessions).run(member.member_id, "go", max_credits=cap))
+    assert len(sent) == 1
+    assert getattr(caught.value, "usage") == {"credits": 1.0}
+    assert sessions.events[-1] == ("destroy", _turn_key(member))
+
+
+def test_a_turn_with_no_cap_is_streamed_as_before(granted, turning) -> None:
+    member = _create()
+    _run(_sdk().run(member.member_id, "go"))
+    (stream,) = turning["streams"]
+    assert "turn_floor" not in stream
+
+
+@pytest.mark.parametrize("cap", [0, -1, True, "1", float("nan"), 10**400])
+def test_a_cap_that_is_not_a_number_above_zero_is_refused(granted, rows, turning, cap) -> None:
+    member = _create()
+    sessions = _Manager()
+    refused = _refused(_sdk(manager_=sessions).run(member.member_id, "go", max_credits=cap))
+    assert refused == members_sdk.INVALID_MAX_CREDITS
+    assert sessions.opened == [] and turning["streams"] == []
+    assert _denials(rows, "app_member_turn") == [members_sdk.INVALID_MAX_CREDITS]
+
+
+def test_a_cap_is_refused_on_a_harness_that_bills_no_credits(
+    granted, rows, turning, monkeypatch
+) -> None:
+    from kiro_crew import mate_worker
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    member = _create()
+    monkeypatch.setattr(
+        mate_worker, "crewmate_worker_backend", lambda _cfg, _crew=None: ACP_BACKEND_CLAUDE
+    )
+    sessions = _Manager()
+    refused = _refused(_sdk(manager_=sessions).run(member.member_id, "go", max_credits=1))
+    assert refused == members_sdk.CREDITS_UNREPORTED
+    assert sessions.opened == [] and turning["streams"] == []
+    assert _denials(rows, "app_member_turn") == [members_sdk.CREDITS_UNREPORTED]
+    # The same harness still runs a turn with no cap.
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "go")) == "done"
+
+
+def test_a_harness_changed_while_the_turn_waited_is_refused(granted, rows, turning) -> None:
+    """The plan read a harness that bills credits; the session opened on another."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    member = _create()
+    sessions = _Manager()
+    sessions.backend = ACP_BACKEND_CLAUDE
+    refused = _refused(_sdk(manager_=sessions).run(member.member_id, "go", max_credits=1))
+    assert refused == members_sdk.CREDITS_UNREPORTED
+    assert len(sessions.opened) == 1 and turning["streams"] == []
+    assert sessions.events[-1] == ("destroy", _turn_key(member))
+    assert _denials(rows, "app_member_turn") == [members_sdk.CREDITS_UNREPORTED]
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "go")) == "done"
 
 
 @pytest.mark.parametrize(

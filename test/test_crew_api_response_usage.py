@@ -31,6 +31,8 @@ from test_crew_api_responses_json_schema import ASKED, GOOD, _ResultTurn
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.types import STOP_REASON_CANCELLED, STOP_REASON_END_TURN, TurnUsage
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import crew_api_idempotency as idem
@@ -327,6 +329,7 @@ def engine(client, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(chat_runner, "_recovery_delay", AsyncMock())
     provider = MagicMock()
     provider.client = provider
+    provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
     provider.shutdown = AsyncMock()
     provider.context_usage_pct = MagicMock(return_value=1.0)
     provider.last_prompt_stats = _Stats(TurnUsage())

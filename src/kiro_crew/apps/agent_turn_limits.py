@@ -323,7 +323,10 @@ def _cap(value: object, what: str, *, integral: bool) -> float | None:
         raise ValueError(f"{what} is not a number")
     if integral and not isinstance(value, int):
         raise ValueError(f"{what} is not a whole number")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError(f"{what} is too large") from None
     if not math.isfinite(number) or number <= 0:
         raise ValueError(f"{what} must be above 0")
     return number
@@ -578,6 +581,8 @@ class TaskControls:
         return credits if math.isfinite(credits) and credits > 0 else 0.0
 
     def _check_budget(self) -> None:
+        from kiro_crew.credit_math import credits_reached
+
         if self.stopped:
             # A prompt the turn sends after the stop (a timed-out continuation) is
             # cancelled as well.
@@ -586,7 +591,7 @@ class TaskControls:
             return
         if self._max_turns is not None and self.steps > self._max_turns:
             self._stop(STOP_MAX_TURNS)
-        elif self._max_credits is not None and self._billed() >= self._max_credits:
+        elif self._max_credits is not None and credits_reached(self._billed(), self._max_credits):
             self._stop(STOP_MAX_CREDITS)
 
     def _stop(self, why: str) -> None:

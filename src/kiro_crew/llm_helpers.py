@@ -302,6 +302,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.credential_errors import (  # noqa: F401
         is_credential_propagation_delay,
     )
+    from kiro_crew.credit_math import add_credits  # noqa: F401
     from kiro_crew.deny_notice import (  # noqa: F401
         host_reject_kwargs,
         steer_refusal_notice,

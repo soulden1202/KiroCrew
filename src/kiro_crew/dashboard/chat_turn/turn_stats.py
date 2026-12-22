@@ -11,6 +11,7 @@ import math
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.cache_rewrite import (
     CACHE_LIKELY,
     CACHE_REWRITE,
@@ -934,12 +935,14 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     if event.stop_reason == STOP_REASON_STALE_RECOVER:
         _turn_exhausted = (
             _prompt_depth > 0
+            or turn_credit_cap.ends_on_error(turn)
             or slot._stale_recovery_retries >= STOP_RECOVERY_MAX_RETRIES
             or _stale_replay_vetoed(turn)
         )
     elif event.stop_reason == STOP_REASON_TOOL_STALL:
         _turn_exhausted = (
             _prompt_depth > 0
+            or turn_credit_cap.ends_on_error(turn)
             or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
             or _stop_vetoes_stall_recovery(turn)
         )
@@ -1412,8 +1415,29 @@ def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
     if turn._turn_usage_noted or not usage_has_billing(usage):
         return
     turn._turn_usage_noted = True
+    turn_credit_cap.note_billed(turn, usage.credits)
     billed = turn.slot._billed_usage
     turn.slot._billed_usage = usage if billed is None else _sum_usage(billed, usage)
+
+
+def _unrecorded_usage(turn: _ChatTurn) -> TurnUsage:
+    """What the engine has billed *turn* and nothing has noted yet. Never raises.
+
+    The billing is left on the provider, and a turn that never took its snapshot of it
+    (``_turn_stats0``) sent no prompt.
+    """
+    if turn._turn_usage_noted or turn._turn_stats0 is _NO_PRIOR_STATS:
+        return TurnUsage()
+    return provider_last_turn_usage(turn.client, since=turn._turn_stats0, consume=False)
+
+
+def _note_unrecorded_billing(turn: _ChatTurn) -> None:
+    """Note the billing of a turn whose ending wrote no usage row. Never raises.
+
+    An attempt that failed before its first token and queued its own retry is one: the
+    engine can still have billed it.
+    """
+    _note_turn_billed(turn, _unrecorded_usage(turn))
 
 
 class _AbnormalTurnEvent:

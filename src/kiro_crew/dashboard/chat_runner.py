@@ -130,7 +130,7 @@ from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
 from kiro_crew.dashboard import run_clock as _run_clock
-from kiro_crew.dashboard import trace_binding
+from kiro_crew.dashboard import trace_binding, turn_credit_cap
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
@@ -156,6 +156,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_process_died,
     _on_request_timeout,
     _pre_token_transient_step,
+    _settle_first_turn_history,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
@@ -1181,6 +1182,8 @@ async def _run_chat(
     # marker on an idle chat (``handlers/kas_workflows.py``); a marker it queued says
     # so on its queue entry instead (``DRAINS_ALONE_META``).
     _router_marker: bool = False,
+    # A ``/v1/responses`` request started this turn, so its credit cap counts it.
+    _capped_request: bool = False,
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
     # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
@@ -1240,6 +1243,7 @@ async def _run_chat(
         _router_marker=_router_marker,
         _message_is_typed=_message_is_typed and not _app_wrote,
     )
+    turn._counts_to_cap = turn_credit_cap.counts(slot, _capped_request, _queued_entries)
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
@@ -1699,6 +1703,10 @@ async def _run_chat(
             )
         ):
             await _on_acp_image_unsupported(turn, exc, _image_replay_owed)
+        elif turn_credit_cap.ends_on_error(turn):
+            if turn._turn_emitted and turn._first_turn_history_assembled:
+                _settle_first_turn_history(state, session_key)
+            await _on_acp_error_card(turn, exc)
         elif await _pre_token_transient_step(turn, exc):
             pass
         elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
@@ -1734,7 +1742,9 @@ async def _run_chat(
             await _on_acp_error_card(turn, exc)
     except AcpRequestTimeout as exc:
         turn._msg = str(exc)
-        await _on_request_timeout(turn, exc, agent_started=_agent_started)
+        await _on_request_timeout(
+            turn, exc, single_attempt=_agent_started or turn_credit_cap.ends_on_error(turn)
+        )
     except _AppAgentNotLoaded as exc:
         await _on_app_agent_not_loaded(turn, exc)
     except SessionClosingError:

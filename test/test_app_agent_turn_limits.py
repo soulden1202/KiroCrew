@@ -203,6 +203,7 @@ def test_a_spec_that_approves_calls_itself_is_told_apart() -> None:
         {"max_credits": 0.0},
         {"max_credits": float("nan")},
         {"max_credits": "1"},
+        {"max_credits": 10**400},
     ],
 )
 def test_a_cap_of_the_wrong_shape_is_refused(kwargs: dict[str, Any]) -> None:
@@ -496,3 +497,45 @@ def test_an_attempt_a_retry_abandons_counts_toward_the_credit_cap(monkeypatch) -
     assert controls.stopped == limits.STOP_MAX_CREDITS
     assert controls.credits == pytest.approx(1.2)
     assert provider.cancels == 1
+
+
+@pytest.mark.parametrize(
+    ("more", "billed", "reached"),
+    [(0.1, 0.8, True), (0.0999999, 0.7999999, False), (0.1000001, 0.8000001, True)],
+)
+def test_attempts_that_add_up_to_the_credit_cap_reach_it(
+    monkeypatch, more, billed, reached
+) -> None:
+    """0.7 and 0.1 bill 0.8, a cap of 0.8, though as floats they add up to less."""
+    from kiro_crew.acp.client import AcpError
+
+    class _Retried(Provider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        async def stream(self, _message: str, **_kw: Any) -> Any:
+            self.calls += 1
+            self.last_prompt_stats = SimpleNamespace(credits=0.7 if self.calls == 1 else more)
+            if self.calls == 1:
+                raise AcpError("transient error (http 5xx)")
+            yield step("c1")
+            yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    monkeypatch.setattr("kiro_crew.llm_helpers.transient_retry_delay", lambda *_a, **_k: 0.0)
+    provider = _Retried()
+    controls = limits.TaskControls.build(APP, max_credits=0.8)
+
+    async def _turn() -> None:
+        controls.bind(provider, f"{APP}-task-1", AGENT)
+        try:
+            await llm_helpers.stream_and_collect(
+                provider, "x", on_event=controls.observe, **controls.stream_options()
+            )
+            controls.settle()
+        finally:
+            await controls.close()
+
+    run(_turn())
+    assert controls.stopped == (limits.STOP_MAX_CREDITS if reached else "")
+    assert controls.credits == billed

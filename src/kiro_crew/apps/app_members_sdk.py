@@ -97,6 +97,10 @@ HARNESS_UNSUPPORTED = "harness_unsupported"
 SESSION_NOT_MEMBER = "session_not_member"
 #: The turn's text is not a string.
 INVALID_TEXT = "invalid_text"
+#: ``max_credits`` is not a number above 0.
+INVALID_MAX_CREDITS = "invalid_max_credits"
+#: The turn has a credit cap and the Bot's worker runs on a harness that bills no credits.
+CREDITS_UNREPORTED = "credits_unreported"
 #: Provisioning, publishing or deleting the Bot failed part way (a ``failed`` row).
 WRITE_FAILED = "write_failed"
 #: The ``agent`` a create names is not one of the app's own agents.
@@ -139,26 +143,39 @@ class MemberTurnReply(str):
     """A Bot turn's reply text, which also carries the turn's id and what it cost.
 
     It is a ``str``, so a caller that treats the reply as text keeps working, and it
-    copies with both attributes. ``response_id`` (``resp_`` and 32 hex
+    copies with its attributes. ``response_id`` (``resp_`` and 32 hex
     digits) is carried in the ``allowed`` Security Event Log row written as the turn
     opens. ``usage`` is the Crew API ``Usage`` object, holding only the fields the
     engine reported, plus ``cost_usd`` when it reported a dollar cost, or ``None`` when
-    it reported none of them.
+    it reported none of them. ``stopped`` is ``"max_credits"`` once the turn was billed its
+    ``max_credits``, a turn that had already finished its answer included, else ``""``.
     """
 
     response_id: str
     usage: dict[str, int | float] | None
+    stopped: str
 
     def __new__(
-        cls, text: str = "", *, response_id: str = "", usage: dict[str, int | float] | None = None
+        cls,
+        text: str = "",
+        *,
+        response_id: str = "",
+        usage: dict[str, int | float] | None = None,
+        stopped: str = "",
     ) -> "MemberTurnReply":
         reply = super().__new__(cls, text)
         reply.response_id = response_id
         reply.usage = usage
+        reply.stopped = stopped
         return reply
 
     def __getnewargs_ex__(self) -> tuple[tuple[str], dict[str, Any]]:
-        return (str(self),), {"response_id": self.response_id, "usage": self.usage}
+        attributes = {
+            "response_id": self.response_id,
+            "usage": self.usage,
+            "stopped": self.stopped,
+        }
+        return (str(self),), attributes
 
 
 def _usage_of(usage: Any) -> dict[str, int | float] | None:
@@ -440,7 +457,7 @@ def _turn_lock(key: str) -> LoopBoundLock:
     return lock
 
 
-def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
+def _turn_plan(app_name: str, member_id: str, *, capped: bool = False) -> tuple[str, str, Any, str]:
     """``(name, turn key, worker execution, work dir)`` of a turn for the app's own Bot.
 
     The grant and the ownership are read first (:func:`_owned_record`). The Bot's work
@@ -455,9 +472,13 @@ def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
     reaches; a Bot with no private store has no such key and runs nothing. The work dir
     is the Bot's own workspace folder, resolved as its scheduled turn's is
     (``usable_workspace_dir_from_entry``, the base workspace folder for one that is
-    sensitive or a broad root). Blocking.
+    sensitive or a broad root). A *capped* turn (one with ``max_credits``) needs a harness
+    that bills in credits (``ACP_BACKENDS_BILL_CREDITS``). Blocking.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_BILL_CREDITS,
+        ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
+    )
     from kiro_crew.config.loader_locations import usable_workspace_dir_from_entry
     from kiro_crew.dashboard.handlers.members import _member_thread_slot
     from kiro_crew.execution_context import resolve_member_execution
@@ -481,6 +502,8 @@ def _turn_plan(app_name: str, member_id: str) -> tuple[str, str, Any, str]:
         or backend not in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS
     ):
         raise AppMemberRefused(HARNESS_UNSUPPORTED)
+    if capped and backend not in ACP_BACKENDS_BILL_CREDITS:
+        raise AppMemberRefused(CREDITS_UNREPORTED)
     try:
         member = resolve_member_execution(cfg, name, app=app_name)
         execution = cron_worker_execution(member, cfg)
@@ -777,6 +800,7 @@ class AppMembersSDK:
         *,
         timeout_secs: float | None = None,
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
+        max_credits: float | None = None,
     ) -> MemberTurnReply:
         """Run one turn of the app's own Bot *member_id* on *text*; the Bot's reply, a
         :class:`MemberTurnReply` that also carries the turn's ``response_id`` and ``usage``.
@@ -792,18 +816,43 @@ class AppMembersSDK:
         Every call goes through the ``ctx.turns`` gate under the app, judged under the
         Bot's name and the agent the session runs, the stricter verdict holding; a call
         the gate does not settle asks the owner; the turn is admitted as Crew automation.
-        The text is the whole prompt. Raises :class:`AppMemberRefused` for this seam's
-        refusals (``harness_unsupported`` for a harness that cannot hold them off), and
+        The text is the whole prompt.
+
+        *max_credits* is a soft cap on what the turn is billed. The harness reports credits
+        when a prompt ends, so a running prompt is not cut and the turn can pass the cap;
+        once it has, the reply's ``stopped`` is ``"max_credits"``, also when the answer was
+        already finished. A turn with a cap is not retried after an error: its first failure
+        is raised, and the exception's ``usage`` is what the turn was billed
+        (``{"credits": n}``, ``None`` for nothing), so the app decides whether to ask again.
+        The cap is no limit on the total cost: what a sub-agent the turn started spends is
+        not counted.
+
+        Raises :class:`AppMemberRefused` for this seam's
+        refusals (``harness_unsupported`` for a harness that cannot hold them off,
+        ``invalid_max_credits`` for a cap that is not a number above 0,
+        ``credits_unreported`` for a cap on a harness that bills no credits), and
         whatever a ``ctx.turns`` turn raises for its own: ``AgentTurnRefused`` for the
         spawn ceiling, ``asyncio.TimeoutError`` past *timeout_secs*, ``TurnRefused`` for
         admission.
         """
+        from kiro_crew.apps.agent_launch import provider_bills_credits
+        from kiro_crew.apps.agent_turn_limits import TaskControls
+        from kiro_crew.credit_math import single_attempt
+
         operation = "app_member_turn"
+        controls: TaskControls | None = None
         try:
             member_id = _check_member_id(member_id)
             if not isinstance(text, str):
                 raise AppMemberRefused(INVALID_TEXT)
-            name, key, execution, cwd = await asyncio.to_thread(_turn_plan, self._app, member_id)
+            if max_credits is not None:
+                try:
+                    controls = TaskControls.build(self._app, max_credits=max_credits)
+                except ValueError:
+                    raise AppMemberRefused(INVALID_MAX_CREDITS) from None
+            name, key, execution, cwd = await asyncio.to_thread(
+                _turn_plan, self._app, member_id, capped=controls is not None
+            )
         except AppMemberRefused as exc:
             raise self._refuse(operation, exc.code, f"member={member_id!r}") from None
         response_id = "resp_" + uuid.uuid4().hex
@@ -817,7 +866,7 @@ class AppMembersSDK:
             if refused:
                 raise self._refuse(operation, refused, resources)
 
-        async def verify(_sessions: Any) -> None:
+        async def verify(_sessions: Any, provider: Any) -> None:
             # The session held must be the Bot's worker bound for this turn, and the Bot
             # still the app's own: a retire or a revoked grant that landed while the
             # session opened stops the turn before it streams.
@@ -830,6 +879,9 @@ class AppMembersSDK:
                 raise self._refuse(operation, exc.code, resources) from None
             if still != name:
                 raise self._refuse(operation, NOT_OWNED, resources)
+            # The Bot's harness can change between the plan and the session's start.
+            if controls is not None and not provider_bills_credits(provider):
+                raise self._refuse(operation, CREDITS_UNREPORTED, resources)
             _audit(self._app, operation, "allowed", resources=resources, error="")
 
         async with _turn_lock(key):
@@ -844,12 +896,25 @@ class AppMembersSDK:
                     verify_open=verify,
                     timeout_secs=timeout_secs,
                     cancel_ack_secs=cancel_ack_secs,
+                    controls=controls,
+                    single_attempt=single_attempt(max_credits),
                 )
+            except Exception as exc:
+                if controls is not None:
+                    controls.settle()
+                    spent = {"credits": controls.credits} if controls.credits else None
+                    setattr(exc, "usage", spent)
+                raise
             finally:
                 from kiro_crew.members import forget_crewmate_worker_session
 
                 forget_crewmate_worker_session(key)
-        return MemberTurnReply(reply, response_id=response_id, usage=_usage_of(usage))
+        return MemberTurnReply(
+            reply,
+            response_id=response_id,
+            usage=_usage_of(usage),
+            stopped=controls.stopped if controls is not None else "",
+        )
 
     async def retire(self, member_id: str) -> bool:
         """Delete the app's own Bot *member_id*; ``True`` once deleted.
@@ -906,8 +971,10 @@ class AppMembersSDK:
 
 __all__ = [
     "AGENT_UNCARRIED",
+    "CREDITS_UNREPORTED",
     "HARNESS_UNSUPPORTED",
     "INVALID_DESCRIPTION",
+    "INVALID_MAX_CREDITS",
     "INVALID_MEMBER",
     "INVALID_NAME",
     "INVALID_TEXT",

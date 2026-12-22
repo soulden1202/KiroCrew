@@ -9,6 +9,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _PROMISE_ONLY_CONTINUE_MSG,
     DEFERRED_FOLLOWUP_NOTICE,
@@ -275,6 +276,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     elif (
         _prompt_depth == 0
         and not _agent_started
+        and not turn_credit_cap.ends_on_error(turn)
         and _stop_reason == STOP_REASON_END_TURN
         # isinstance, not a None check: like ``last_compaction_transient``
         # this attribute is read through getattr on whichever client class
@@ -416,7 +418,9 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     # falls through and lands normally rather than looping.
     # Chained as `elif` off the leaked-tool-call notice above: at most one
     # of the two unacted-turn paths may claim a turn.
-    elif not _agent_started and should_recover_promise_only(
+    elif not (
+        _agent_started or turn_credit_cap.ends_on_error(turn)
+    ) and should_recover_promise_only(
         stop_reason=_stop_reason,
         end_turn_reason=STOP_REASON_END_TURN,
         # `_produced_visible_output` is set True ONLY on the paths that reset

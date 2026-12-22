@@ -1,0 +1,2 @@
+#57496
+ctx.members.run takes max_credits and its reply carries stopped: an app puts a soft cap on what one turn of its own Bot is billed.

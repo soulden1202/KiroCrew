@@ -425,6 +425,7 @@ async def test_the_turn_runs_as_the_owners_on_a_slot_the_approval_routes_can_see
         "_directive_user_origin": True,
         "_directive_owner_origin": True,
         "_message_is_typed": False,
+        "_capped_request": True,
     }
     assert entered["initiator"] == "p_owner_budget"
     assert entered["listed"] is True

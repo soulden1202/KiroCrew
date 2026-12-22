@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
@@ -318,6 +319,7 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
         and not _has_user_queued_followup(slot)
         and not getattr(slot, "_pending_steers", None)
         and not slot._posttoken_retry_used
+        and not turn_credit_cap.ends_on_error(turn)
     )
     if _can_recover_budget_banner:
         slot._last_stop_reason = _STOP_REASON_PROVIDER_BUDGET_ARTIFACT
@@ -368,6 +370,7 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
                 "msg msg-info",
                 meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_PROVIDER_BUDGET_ARTIFACT_GIVE_UP),
             )
+            turn_credit_cap.note_unanswered(turn)
 
 
 async def _turn_settle_answer(turn: _ChatTurn) -> None:
@@ -673,9 +676,21 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         # counter AND the session-scoped one, so a stop issued on a linked
         # channel surface is seen here too.
         stop_generation_unchanged=not _stop_pressed(turn),
-        queue_empty=not _has_user_queued_followup(slot),
-        no_pending_steers=(not getattr(slot, "_pending_steers", None)),
+        # A capped turn is not continued, so what waits behind it does not decide
+        # whether it failed.
+        queue_empty=turn_credit_cap.ends_on_error(turn) or not _has_user_queued_followup(slot),
+        no_pending_steers=turn_credit_cap.ends_on_error(turn)
+        or not getattr(slot, "_pending_steers", None),
     ):
+        if turn_credit_cap.ends_on_error(turn):
+            slot.append(
+                "notice",
+                EMPTY_TURN_NOTICE_AFTER_WORK,
+                "msg msg-info",
+                meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_EMPTY_TURN_AFTER_WORK),
+            )
+            turn_credit_cap.note_unanswered(turn)
+            return
         slot._compaction_continue_retries += 1
         logger.info(
             "Post-compaction stall for slot %s — context was summarized "
@@ -794,7 +809,13 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         # turn skips to the continuation rung, which tells the model the work
         # above already happened.
         _may_replay_verbatim = not _empty_activity.productive
-        if _prompt_depth == 0 and slot._empty_response_retries < 1 and _may_replay_verbatim:
+        _single_attempt = turn_credit_cap.ends_on_error(turn)
+        if (
+            _prompt_depth == 0
+            and slot._empty_response_retries < 1
+            and _may_replay_verbatim
+            and not _single_attempt
+        ):
             _empty_rung = EMPTY_RUNG_REPLAY
             # Seamless self-heal: silently re-queue on the first empty
             # response. An ephemeral status indicator is not used here — it
@@ -824,6 +845,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             turn._retrying_empty = _retrying_empty
         elif (
             _prompt_depth == 0
+            and not _single_attempt
             and slot._empty_response_retries < 1 + _empty_max_auto_continues()
             and not _should_suppress_requeue(slot)
             and _empty_auto_continue_enabled()
@@ -962,6 +984,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                 "msg msg-info",
                 meta={"kind": EMPTY_TURN_NOTICE_KIND, **gn.gateway_notice_meta(_empty_notice)},
             )
+            turn_credit_cap.note_unanswered(turn)
         # ONE warning per empty verdict, emitted AFTER the rung is chosen so
         # the log line carries the decision rather than only the symptom. It
         # must distinguish a provider that generated nothing from a turn
