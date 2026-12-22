@@ -583,13 +583,13 @@ def _anchor_targets(
     # (the default form stays, so every location is always covered). Guarded on
     # membership in *home_dirs* for the same reason as the agents dir above: a
     # write-tier build must not gain a read-tier target.
-    _adapter_roots = dict(resolved.adapter_roots)
+    # Pairs, not a dict: a harness profile adds one more root for its base's
+    # variable (``_resolve_root_anchors``), and every root of a variable is anchored.
     for _leaf, _root_envs, _under_root in _OVERRIDE_ANCHORED_LEAVES:
         if _leaf not in listed:
             continue
-        for _env in _root_envs:
-            _root = _adapter_roots.get(_env)
-            if not _root:
+        for _env, _root in resolved.adapter_roots:
+            if _env not in _root_envs or not _root:
                 continue
             _full = os.path.join(_root, *_leaf_segments(_under_root))
             sensitive_targets.add(_full.casefold())
@@ -1106,6 +1106,13 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
+    # Each harness profile's directory is one more root of its base's variable, so
+    # its credential and settings leaves are fenced for every session.
+    from kiro_crew.agent_sdk.harness_profiles import fenced_profile_roots
+
+    adapters += tuple(
+        (env, root) for env, root in fenced_profile_roots() if env in _ADAPTER_ROOT_ENVS
+    )
     wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))

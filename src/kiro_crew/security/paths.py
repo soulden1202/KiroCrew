@@ -918,13 +918,12 @@ def _anchored_home_targets(
     if resolved.kiro_home and _KAS_KEYS_DIR in kept:
         targets.add(os.path.join(resolved.kiro_home, *_leaf_segments(_KAS_KEYS_DIR)[1:]))
     # An adapter's credential store follows that adapter's own home override.
-    adapter_roots = dict(resolved.adapter_roots)
+    # Every root of a variable: a harness profile adds one more for its base's.
     for leaf, root_envs, under_root in _OVERRIDE_ANCHORED_LEAVES:
         if leaf in excluded or leaf not in listed:
             continue
-        for env in root_envs:
-            root = adapter_roots.get(env)
-            if root:
+        for env, root in resolved.adapter_roots:
+            if env in root_envs and root:
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
     # A named policy file is masked wherever its home leaf is, while its loader opens a file.
     for (leaf, env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
