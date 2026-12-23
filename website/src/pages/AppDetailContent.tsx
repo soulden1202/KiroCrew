@@ -18,6 +18,7 @@ import { findReport } from '../utils/errorReport'
 import AppDetailBotGrants from './AppDetailBotGrants'
 import AppDetailUnattendedTools from './AppDetailUnattendedTools'
 import AppDetailOwnerCeilings from './AppDetailOwnerCeilings'
+import AppDetailOwnerActionGrants from './AppDetailOwnerActionGrants'
 import AppDetailBrowserSites from './AppDetailBrowserSites'
 import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
@@ -328,7 +329,7 @@ export default function AppDetailContent({
           </Card>
         )}
 
-        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools approved={app.crewApiGrant?.approved} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
+        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools approved={app.crewApiGrant?.approved} /><AppDetailOwnerActionGrants appName={app.name} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
 
         {mcpServers}
 

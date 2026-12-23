@@ -1757,7 +1757,7 @@ class TestSigninPromptReprobe:
             "launch_signin",
             "error",
             request_id=job.id,
-            error="could not reach the crew to check its sign-in",
+            error="could not reach the crew to check its sign-in via=page session=- app=- tool=-",
         )
 
     @pytest.mark.parametrize(

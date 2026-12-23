@@ -11,7 +11,7 @@ import { AlarmClock, Anchor, Brain,
 import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
 import type { Card, CardChange, CardKind } from '../api/cards'
-import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, OwnerActionNoticeBody, ScheduleBody, type KindBodyProps } from './kindBodies'
 import { ConnectionConnectBody } from './ConnectionAppSetup'
 import { ImportFilesBody } from './ImportFilesBody'
 import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
@@ -168,6 +168,26 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
       : i18nT('components.changeCards.primary_mcp_project_server'),
     decline: () => i18nT('components.changeCards.decline_mcp_project_server'),
     reasonLabel: () => i18nT('components.changeCards.reason_why'),
+    Body: NoBody,
+  },
+  'owner.action': {
+    // The title is the gateway's line for the action; the press is the owner's yes.
+    icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_owner_action'),
+    primary: () => i18nT('components.changeCards.primary_owner_action'),
+    decline: () => i18nT('components.changeCards.decline_owner_action'),
+    // The attach sentence in the owner's language, by its id (`facts.notice_id`).
+    Body: OwnerActionNoticeBody,
+  },
+  'owner.grant': {
+    icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_owner_action_grant'),
+    primary: () => i18nT('components.changeCards.primary_owner_action_grant'), Body: NoBody,
+  },
+  'owner.revoke': {
+    // Its own header and decline: "Decline" on a card that stops a grant reads as a
+    // double negative, so the no says what it keeps.
+    icon: ShieldOff, label: () => i18nT('components.changeCards.kind_owner_action_revoke'),
+    primary: () => i18nT('components.changeCards.primary_owner_action_revoke'),
+    decline: () => i18nT('components.changeCards.decline_owner_action_revoke'),
     Body: NoBody,
   },
   'connection.connect': {

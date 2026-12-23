@@ -70,6 +70,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("DELETE", "/api/members/{slug}/channels/{kind}"),
         # Restarting a connection drops it for a moment: the same machine only.
         ("POST", "/api/members/{slug}/channels/restart"),
+        # The owner's standing grants for an app's owner actions are the owner's own
+        # consent on this machine (owner_actions/grants.py): a pane relayed from another
+        # crew must neither read nor revoke them.
+        ("GET", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),

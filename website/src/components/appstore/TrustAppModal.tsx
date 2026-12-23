@@ -41,6 +41,8 @@ import { safeHref } from '../../utils/safeHref'
 import { sourceLabel, type RegistryApp } from './types'
 import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
 import type { DeclaredAgentTool } from './agentTools'
+import type { DeclaredOwnerAction } from './ownerActions'
+import { OwnerActionList } from './OwnerActionList'
 import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
 import { knownHarnessRequirements } from './harnessRequirements'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
@@ -100,6 +102,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browserRecipes?: unknown[]
   /** The tools its manifest `agentTools` block gives agents. Installing approves them. */
   agentTools?: DeclaredAgentTool[]
+  /** The owner actions its manifest `ownerActions` block lets its tools ask you for. Installing approves them. */
+  ownerActions?: DeclaredOwnerAction[]
   /** The app declares `permissions.webhookSource`: it takes inbound webhooks under its own name. */
   webhookSource?: boolean
   /** The app declares `permissions.mcpInventory`: it sees your MCP server and tool names and may probe one you turned on. */
@@ -1141,6 +1145,8 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.agent_tools_note')}</p>
             </div>
           )}
+          {/* The manifest `ownerActions`: what its tools may ask you to do, and who may answer. */}
+          <OwnerActionList actions={app.ownerActions ?? []} testId="trust-owner-actions" />
           {/* The Kiro Crew endpoints the manifest declares beyond the app's own
               namespace, listed as declared: the reach a page or backend of this
               app has into the host's API. */}

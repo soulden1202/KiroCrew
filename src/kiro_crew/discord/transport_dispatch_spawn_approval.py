@@ -45,8 +45,34 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.discord.transport_dispatch")
 
 
+#: The question line above an owner action's line.
+OWNER_HEADER = "Your yes is asked:"
+
+
+async def deliver_owner_question(
+    self: DiscordDispatcher, request_id: str, text: str, session_key: str
+) -> bool | None:
+    """Ask the conversation's owner core's line *text* for an owner action.
+
+    The spawn prompt's Approve and Deny buttons (:func:`deliver_spawn_approval`).
+    ``True`` for approve, ``False`` for deny or an unpressed wait, ``None`` when it
+    could not be shown here.
+    """
+    answer = await deliver_spawn_approval(
+        self, f"owner:{request_id}", text, session_key, header=OWNER_HEADER
+    )
+    if answer is None:
+        return None
+    return answer is True
+
+
 async def deliver_spawn_approval(
-    self: DiscordDispatcher, request_id: str, description: str, parent_session_key: str
+    self: DiscordDispatcher,
+    request_id: str,
+    description: str,
+    parent_session_key: str,
+    *,
+    header: str = "",
 ) -> bool | HostSpawnDecision | None:
     """Post a spawn-approval prompt to the ORIGINATING Discord conversation.
 
@@ -175,7 +201,7 @@ async def deliver_spawn_approval(
     try:
         posted = await client.send_message(
             channel_id,
-            f"🔐 {prompt_heading(description)}\n```\n{detail}\n```",
+            f"🔐 {header or prompt_heading(description)}\n```\n{detail}\n```",
             components=components,
         )
     except Exception:

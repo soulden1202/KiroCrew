@@ -2709,6 +2709,13 @@
         "version": "버전 {{semver}}",
         "version_label": "버전",
         "signin_timed_out": "로그인이 완료되지 않았습니다. 다시 로그인하세요."
+      },
+      "ownerActions": {
+        "heading": "이 앱의 도구가 요청할 수 있는 일",
+        "risk_low": "낮은 위험: 「모든 도구 신뢰」 또는 YOLO에서는 대신 승인됩니다",
+        "risk_high": "높은 위험: 「모든 도구 신뢰」 또는 YOLO에서는 대신 승인됩니다",
+        "risk_owner_types": "직접 입력합니다: 어떤 승인 모드도 대신 응답하지 않습니다",
+        "risk_no_question": "묻지 않음"
       }
     },
     "artifactBody": {
@@ -7586,6 +7593,19 @@
       "kind_schedule_create": "새 일정",
       "kind_schedule_update": "일정 변경",
       "kind_secret_save": "시크릿",
+      "kind_owner_action": "소유자 작업",
+      "owner_action_notice": {
+        "attach_notice": "그곳의 Pod는 {{user}}(으)로 실행되며 그 사용자의 파일을 읽고 변경할 수 있습니다."
+      },
+      "owner_action_pod_hint": "Pod는 이 앱의 작업을 하는 Kiro Crew 사본입니다. {{user}}은(는) 그 머신에서 Pod가 쓰는 계정입니다.",
+      "owner_action_unanswered": "제때 아무도 응답하지 않으면 카드가 만료되고 아무것도 바뀌지 않습니다.",
+      "kind_owner_action_grant": "묻지 않고 허용",
+      "primary_owner_action_grant": "허용",
+      "primary_owner_action_revoke": "중지",
+      "kind_owner_action_revoke": "묻지 않고 허용 중지",
+      "decline_owner_action_revoke": "계속 허용",
+      "primary_owner_action": "이번만 허용",
+      "decline_owner_action": "허용 안 함",
       "kind_setting_change": "설정",
       "kind_template_update": "Agent 템플릿",
       "kind_template_mcp_server": "MCP 서버",
@@ -9046,6 +9066,16 @@
       "bots_made_hint": "앱은 체크하지 않아도 Crew API로 이 Bot을 쓸 수 있습니다.",
       "bots_none": "아직 Bot이 없습니다.",
       "bots_save": "Bot 접근 저장",
+      "owner_grants_title": "묻지 않고 허용",
+      "owner_grant_attach": "{{glob}}와 일치하는 머신 연결",
+      "owner_grant_detach": "{{glob}}와 일치하는 머신 분리",
+      "owner_grant_detach_clean": "{{glob}}와 일치하는 머신을 분리하고 host-pods 폴더 삭제",
+      "owner_grant_mode": "포드를 {{modes}}(으)로 전환",
+      "owner_grant_ends": "{{date}}에 종료",
+      "owner_grant_uses": "남은 횟수: {{n}}",
+      "owner_grant_revoke": "취소",
+      "owner_grants_failed": "이 권한을 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요.",
+      "owner_grant_revoke_failed": "이 권한을 중지하지 못했습니다. 다시 시도하세요.",
       "bots_saved": "저장했습니다.",
       "grants_reconsent_link_hosts": "링크 호스트: 앱의 호버 카드가 채팅 메시지에서 이 사이트로 가는 링크를 볼 수 있게 합니다.",
       "grants_reconsent_link_patterns": "텍스트 패턴: 앱의 호버 카드가 이 패턴과 일치하는 채팅 텍스트를 볼 수 있게 합니다.",
@@ -9176,7 +9206,8 @@
       "owner_ceilings_add_row": "행 추가",
       "owner_ceilings_remove_row": "행 삭제",
       "owner_ceilings_ask_why": "에이전트에게 이유 묻기",
-      "owner_ceilings_ask_why_prompt": "이것이 무슨 뜻인지, 그리고 제가 직접 어떻게 고칠 수 있는지 설명해 주세요. 당신은 이 파일을 직접 열거나 바꿀 수 없습니다. {{message}}"
+      "owner_ceilings_ask_why_prompt": "이것이 무슨 뜻인지, 그리고 제가 직접 어떻게 고칠 수 있는지 설명해 주세요. 당신은 이 파일을 직접 열거나 바꿀 수 없습니다. {{message}}",
+      "owner_grant_for_app": "{{what}}({{app}}용)"
     },
     "appPage": {
       "loading_app": "앱을 불러오는 중…",

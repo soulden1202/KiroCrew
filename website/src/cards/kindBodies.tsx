@@ -344,3 +344,36 @@ export function UserInputs({ fields, values, onChange, disabled }: {
 export function NoBody() {
   return null
 }
+
+/**
+ * The attach risk sentence of an `owner.action` card, in the dashboard's language. The
+ * gateway names the sentence by its stable id (`facts.notice_id`, `attach_engine`'s
+ * `ATTACH_NOTICE_ID`) and gives the remote user; the title keeps its English line. An id
+ * this build does not know shows no sentence.
+ */
+function ownerActionNotice(facts: unknown): { text: string; hint: string } {
+  const none = { text: '', hint: '' }
+  if (!facts || typeof facts !== 'object') return none
+  const { notice_id: id, user } = facts as { notice_id?: unknown; user?: unknown }
+  if (typeof user !== 'string' || !user) return none
+  const values = { user }
+  const text = id === 'attach_notice'
+    ? i18nT('components.changeCards.owner_action_notice.attach_notice', values)
+    : ''
+  return text ? { text, hint: i18nT('components.changeCards.owner_action_pod_hint', values) } : none
+}
+
+/** The attach sentence and what a pod is, when the card has one, and what an unanswered
+ * card does. */
+export function OwnerActionNoticeBody({ card }: KindBodyProps) {
+  const { text, hint } = ownerActionNotice(card.params.facts)
+  return (
+    <>
+      {text && <p className="m-0 pt-2 text-[12px] leading-5" data-testid="owner-action-notice">{text}</p>}
+      {hint && <p className="m-0 pb-2 text-[12px] leading-5 text-muted" data-testid="owner-action-pod-hint">{hint}</p>}
+      <p className="m-0 pb-2 text-[12px] leading-5 text-muted" data-testid="owner-action-unanswered">
+        {i18nT('components.changeCards.owner_action_unanswered')}
+      </p>
+    </>
+  )
+}

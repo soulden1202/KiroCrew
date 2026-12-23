@@ -108,6 +108,9 @@ REQ_CARD_RAW_RESTORE = "card_raw_restore"
 REQ_CARD_KEY_RESULTS_APPLY = "card_key_results_apply"
 
 _SLOT_QUERY_MAX = 256
+#: The owner action card kinds whose press a Shared Crew teammate may be refused
+#: (``owner_actions.cards.teammate_refusal``).
+_OWNER_ACTION_CARD_KINDS = frozenset({catalog.KIND_OWNER_ACTION, catalog.KIND_OWNER_ACTION_GRANT})
 _BODY_MAX = 1024 * 1024
 _QUERY_MAX = 200
 #: Routes whose memory line names the value before and after the change.
@@ -1440,6 +1443,18 @@ async def _run_card_step(
         await store.flush()
         _audit(str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner")
         return _deny(403, "owner_only", "only the owner of these bots can send their memories")
+    if rec["kind"] in _OWNER_ACTION_CARD_KINDS and not _is_host_owner_browser(request):
+        from kiro_crew.owner_actions.cards import teammate_refusal
+
+        refusal = teammate_refusal(state, rec)
+        if refusal:
+            # The card stays for the machine owner to answer.
+            store.abort_step(rec)
+            await store.flush()
+            _audit(
+                str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner"
+            )
+            return _deny(403, "owner_only", refusal)
     try:
         if index == 0:
             try:

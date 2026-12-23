@@ -2709,6 +2709,13 @@
         "version": "バージョン {{semver}}",
         "version_label": "バージョン",
         "signin_timed_out": "サインインが完了しませんでした。もう一度サインインしてください。"
+      },
+      "ownerActions": {
+        "heading": "このアプリのツールが頼めること",
+        "risk_low": "低リスク：「すべてのツールを信頼」または YOLO のとき自動で承認されます",
+        "risk_high": "高リスク：「すべてのツールを信頼」または YOLO のとき自動で承認されます",
+        "risk_owner_types": "あなたが入力します：どの承認モードも代わりに答えません",
+        "risk_no_question": "確認なし"
       }
     },
     "artifactBody": {
@@ -7586,6 +7593,19 @@
       "kind_schedule_create": "新しいスケジュール",
       "kind_schedule_update": "スケジュールの変更",
       "kind_secret_save": "シークレット",
+      "kind_owner_action": "オーナーの操作",
+      "owner_action_notice": {
+        "attach_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きできます。"
+      },
+      "owner_action_pod_hint": "Pod は、このアプリの作業をする Kiro Crew のコピーです。{{user}} は、そのマシンで Pod が使うアカウントです。",
+      "owner_action_unanswered": "期限内に誰も答えないと、カードは期限切れになり、何も変わりません。",
+      "kind_owner_action_grant": "確認なしで許可",
+      "primary_owner_action_grant": "許可",
+      "primary_owner_action_revoke": "停止",
+      "kind_owner_action_revoke": "確認なしの許可をやめる",
+      "decline_owner_action_revoke": "許可を続ける",
+      "primary_owner_action": "今回のみ許可",
+      "decline_owner_action": "許可しない",
       "kind_setting_change": "設定",
       "kind_template_update": "Agent テンプレート",
       "kind_template_mcp_server": "MCP サーバー",
@@ -9046,6 +9066,16 @@
       "bots_made_hint": "アプリはこれらをチェックなしで Crew API から使えます。",
       "bots_none": "Bot はまだありません。",
       "bots_save": "Bot へのアクセスを保存",
+      "owner_grants_title": "確認なしで許可",
+      "owner_grant_attach": "{{glob}} に一致するマシンを接続",
+      "owner_grant_detach": "{{glob}} に一致するマシンを切り離す",
+      "owner_grant_detach_clean": "{{glob}} に一致するマシンを切り離し、その host-pods フォルダーを削除",
+      "owner_grant_mode": "ポッドを {{modes}} に切り替え",
+      "owner_grant_ends": "{{date}} に終了",
+      "owner_grant_uses": "残り回数: {{n}}",
+      "owner_grant_revoke": "取り消す",
+      "owner_grants_failed": "これらの許可を読み込めませんでした。ページを再読み込みしてもう一度お試しください。",
+      "owner_grant_revoke_failed": "この許可を停止できませんでした。もう一度お試しください。",
       "bots_saved": "保存しました。",
       "grants_reconsent_link_hosts": "リンクのホスト: チャットメッセージ内のこれらのサイトへのリンクを、アプリのホバーカードが見られるようにします。",
       "grants_reconsent_link_patterns": "テキストパターン: これらのパターンに一致するチャットのテキストを、アプリのホバーカードが見られるようにします。",
@@ -9176,7 +9206,8 @@
       "owner_ceilings_add_row": "行を追加",
       "owner_ceilings_remove_row": "行を削除",
       "owner_ceilings_ask_why": "エージェントに理由を聞く",
-      "owner_ceilings_ask_why_prompt": "これがどういうことか、手動でどう直せばよいかを説明してください。あなた自身はこのファイルを開くことも変更することもできません。{{message}}"
+      "owner_ceilings_ask_why_prompt": "これがどういうことか、手動でどう直せばよいかを説明してください。あなた自身はこのファイルを開くことも変更することもできません。{{message}}",
+      "owner_grant_for_app": "{{what}}（{{app}} のため）"
     },
     "appPage": {
       "loading_app": "アプリを読み込み中…",
