@@ -20,6 +20,7 @@ from kiro_crew.history_search import (
     tiered_first_hit,
 )
 from kiro_crew.platform import redact_via_context as redact
+from kiro_crew.search_shown_text import installed_text
 
 # ── Chat-history search helpers (Phase 1: search_chat_history / get_chat_session) ──
 
@@ -186,7 +187,9 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     found = tiered_first_hit(_snippet_contents(messages), tiers)
     if found is None:
         return ""
-    content, idx, needle_cf = found
+    # The whole message first: a rule can need a label the window leaves out.
+    content = installed_text(found[0])
+    content, idx, needle_cf = tiered_first_hit([content], tiers) or (content, 0, "")
     start = max(0, idx - _SNIPPET_RADIUS)
     # The match's source text can run up to three characters per folded one
     # (conjoining Hangul jamo), so the window is cut past that, not at the fold's length.
