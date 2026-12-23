@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -29,15 +30,21 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 UNIT = "kirocrew.service"
 LABEL = "dev.kirocrew.gateway"
 STAMP = "123456789"
-PID = 4242
+#: This gateway's own pid: what a manager that runs it reports.
+PID = os.getpid()
 MANUAL = "kirocrew restart"
 
 IS_ACTIVE = ("systemctl", "--user", "is-active")
 SHOW = ("systemctl", "--user", "show")
 CAT = ("systemctl", "--user", "cat")
 PRINT = ("launchctl", "print")
-#: A loaded user unit that is running.
-RUNNING = {CAT: (0, "[Service]\n", ""), IS_ACTIVE: (0, "active\n", "")}
+MAIN_PID = (*SHOW, UNIT, "--property=MainPID")
+#: A loaded user unit that is running this gateway.
+RUNNING = {
+    CAT: (0, "[Service]\n", ""),
+    IS_ACTIVE: (0, "active\n", ""),
+    MAIN_PID: (0, f"{PID}\n", ""),
+}
 #: ``launchctl print`` of a loaded agent that is running.
 AGENT = {PRINT: (0, f"{LABEL} = {{\n\tstate = running\n\tpid = {PID}\n}}\n", "")}
 
@@ -174,9 +181,34 @@ async def test_a_running_user_unit_answers_systemd_with_its_start_stamp(
         "reason": None,
         "manual_restart_command": MANUAL,
     }
-    # The cutover's check (loaded, then running), then the start stamp.
-    assert [call[:3] for call in tools.calls] == [list(CAT), list(IS_ACTIVE), list(SHOW)]
+    # The cutover's check (loaded, running, running this process), then the start
+    # stamp and whose it is.
+    assert [call[2] for call in tools.calls] == ["cat", "is-active", "show", "show", "show"]
     _no_secret(answer, str(_hermetic_host))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+async def test_a_service_that_runs_another_gateway_is_manual_with_no_start_identity(
+    monkeypatch, tmp_path, platform
+) -> None:
+    """A second gateway (Dev Mode) neither offers the live service's restart nor
+    hands out its start identity, which would not change when this one restarts."""
+    _launchd_agent(monkeypatch, tmp_path)
+    other = 2**22 + 1  # above Linux's largest pid, so never this process
+    tools = _Tools(
+        {
+            **RUNNING,
+            MAIN_PID: (0, f"{other}\n", ""),
+            SHOW: (0, f"{STAMP}\n", ""),
+            PRINT: (0, f"\tpid = {other}\n", ""),
+        }
+    )
+    _host(monkeypatch, platform, tools)
+    answer = await facts_mod.facts()
+    assert (answer["manager"], answer["active"], answer["start_id"]) == (None, False, None)
+    assert answer["reason"] == plan._make_live_status_error("not_live_gateway")
+    assert "second gateway" in answer["reason"]
 
 
 @pytest.mark.asyncio
@@ -399,7 +431,9 @@ async def test_concurrent_reads_share_one_probe(monkeypatch) -> None:
     _host(monkeypatch, "linux", tools)
     answers = await asyncio.gather(*(facts_mod.facts() for _ in range(3)))
     assert all(answer["manager"] == "systemd" for answer in answers)
-    assert sorted(call[2] for call in tools.calls) == ["cat", "is-active", "show"]
+    # One verdict (loaded, running, whose) and one start identity (stamp, whose).
+    verbs = sorted(call[2] for call in tools.calls)
+    assert verbs == ["cat", "is-active", "show", "show", "show"]
 
 
 # ── the start identity is a number or nothing ─────────────────────────────────

@@ -510,7 +510,7 @@ async def _gateway_start_id() -> str | None:
     Returns ``None`` when no service manager applies, the probe fails, or the
     manager reports no usable identity (systemd prints ``0`` when no main-start
     stamp is recorded; launchd omits the pid line for a loaded-but-not-running
-    agent). Callers
+    agent), or the service runs another gateway. Callers
     MUST treat ``None`` as "identity unavailable" and degrade to the legacy
     reload-on-first-response behaviour rather than waiting forever in
     "restarting". Uses ``_gateway_unit_name()`` so it matches whichever unit
@@ -518,8 +518,10 @@ async def _gateway_start_id() -> str | None:
     """
     svc = _gateway_backend()
     sid = None if svc is None else await svc.start_id()
-    if sid is not None:
-        return sid
+    if svc is not None and sid is not None:
+        # Another gateway's stamp never changes when THIS one restarts, so a
+        # handshake on it would wait forever.
+        return sid if await _service_runs_this_process(svc) else None
     # Foreground fallback: on a host where no manager can be driven the
     # handshake still needs an identity that changes when the replacement
     # starts, or a foreground cutover could never be observed to complete. The
@@ -714,8 +716,12 @@ async def _live_user_unit_status() -> str:
       ``"no_launchd"`` / ``"no_agent"`` / ``"agent_not_indirected"`` /
       ``"agent_restart_contract_outdated"`` — the launchd counterparts (see
                            ``backends``);
-      ``"ok"``           — the live service is known to the manager AND running,
-                           so a restart actually replaces the gateway we are in.
+      ``"not_live_gateway"`` — the live service runs, but it does not run
+                           this gateway (:func:`_service_runs_this_process`):
+                           restarting it could cut another one and not this one;
+      ``"ok"``           — the live service is known to the manager AND runs this
+                           process, so a restart actually replaces the gateway we
+                           are in.
     """
     svc = _gateway_backend()
     # No manager at all on this host: report the systemd code, which the
@@ -726,9 +732,25 @@ async def _live_user_unit_status() -> str:
     # Loadedness alone is not drivability: a cutover that bounces a unit which is
     # not the running gateway "succeeds" while the old code keeps serving, and the
     # UI would run its restart handshake to a false completion.
-    if status == "ok" and not await svc.active():
-        return "user_unit_inactive"
+    if not await svc.active():
+        return "user_unit_inactive" if status == "ok" else status
+    # Asked whatever the status: a running agent may need a repair, and a unit whose
+    # file was removed still runs.
+    if not await _service_runs_this_process(svc):
+        return backends.STATUS_NOT_LIVE_GATEWAY
     return status
+
+
+async def _service_runs_this_process(svc: "backends.GatewayServiceBackend") -> bool:
+    """Whether *svc*'s unit or agent runs this gateway.
+
+    A second gateway with its own data home (Dev Mode, a crew started by hand)
+    resolves the same live unit, so a running unit does not say whose it is. Its
+    main process must be this one. An ancestor, the cgroup and the session do not
+    decide, as a second gateway can share all three. An unknown pid is ``False``,
+    so a failed probe never bounces another gateway.
+    """
+    return await svc.main_pid() == os.getpid()
 
 
 async def _staged_cancel_available_local() -> bool:

@@ -6,6 +6,7 @@ detached restart, and the reason it gives when the live program is missing.
 
 from __future__ import annotations
 
+import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,6 +34,8 @@ async def test_gateway_start_id_reads_monotonic():
 
     async def fake_run_cmd(cmd, **kw):
         assert "show" in cmd and "--value" in cmd
+        if "--property=MainPID" in cmd:
+            return (0, f"{os.getpid()}\n", "")
         assert any("ExecMainStartTimestampMonotonic" in c for c in cmd)
         return (0, "123456789\n", "")
 
@@ -94,6 +97,8 @@ async def test_make_live_returns_start_id(monkeypatch, tmp_path):
         calls.append(cmd)
         if "show" in cmd and any("ExecMainStartTimestampMonotonic" in c for c in cmd):
             return (0, "777111\n", "")
+        if "--property=MainPID" in cmd:
+            return (0, f"{os.getpid()}\n", "")
         return (0, "", "")
 
     monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)

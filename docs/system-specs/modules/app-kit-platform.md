@@ -17023,7 +17023,7 @@ the check the cutover acts on, asked with the cutover's own `gateway_cutover.ser
 |---|---|
 | `manager` | `"systemd"`, `"launchd"` or `"foreground"`, the `kind` of the backend a restart from the gateway runs through while one is automatic; `null` otherwise |
 | `active` | Whether a restart from the gateway is automatic, by `restart_check`: the live service's status (`service._live_user_unit_status`) is `ok`, or else that status allows the foreground last resort (`service._foreground_eligible`) and the foreground backend's `status()` is `ok`. A running agent or unit is not enough: a launchd agent whose definition lacks the restart contract runs, and still answers `false` with that remedy. The liveness probe the built-in copy's Restart reads (`service._gateway_service_active`) answers whether the gateway runs as a service, a different question |
-| `start_id` | The identity that changes when a replacement gateway starts (`service._cached_gateway_start_id`: systemd's `ExecMainStartTimestampMonotonic`, or the launchd or foreground pid), or `null`. Reported whether or not the restart is automatic, so a page can watch a manual one land |
+| `start_id` | The identity that changes when a replacement gateway starts (`service._cached_gateway_start_id`: systemd's `ExecMainStartTimestampMonotonic`, or the launchd or foreground pid), or `null`, also when the live service runs another gateway. Reported whether or not the restart is automatic, so a page can watch a manual one land |
 | `reason` | Why a restart is manual: the cutover's own remedy text for the status the check found (`plan._make_live_status_error`); while the desktop app supervises the gateway, to quit the app first, as the cutover's staged notice says, because the CLI's restart refuses that gateway; or a generic sentence when the service manager could not be asked. `null` while a restart is automatic |
 | `manual_restart_command` | `"kirocrew restart"` (`plan._manual_restart_command`), the generic command, which names no file |
 
@@ -17269,6 +17269,7 @@ object describes the mechanism:
 | `pod` | called from inside a pod: a throwaway test instance must never repoint the live gateway |
 | `pod_indeterminate` | pod status could not be resolved (config home unresolvable): **fail-closed**, never treated as "not a pod" |
 | `already_live` | the target is already the live gateway |
+| `not_live_gateway` | the live service runs, but it does not run this gateway: this one is a second gateway with its own data home (Dev Mode, a crew started by hand), or the unit starts it through a wrapper or launcher that stays its parent (`toolbox-exec`). Nothing is written and nothing restarts; make a checkout live from the live gateway's dashboard. A cancel of this gateway's own staged pointer is still accepted |
 | `undo_changed` | the requested undo path no longer equals the pointer's validated previous checkout (a stale page or a newer cutover); refresh before retrying |
 | `undo_not_ready` | the requested inverse is still the running checkout, so the original cutover is only staged; cancel the staged cutover instead |
 | `missing_venv` | the checkout has no venv entry point (`live_target.target_bin`); provision it first |
@@ -17291,7 +17292,13 @@ restored on disk.
 pointer on every platform. What differs is whether the gateway can also bounce itself:
 
 - **Automatic restart** (`can_restart = True`): the gateway runs as an active systemd
-  `--user` unit or a current macOS LaunchAgent it can drive. After writing the pointer, the
+  `--user` unit or a current macOS LaunchAgent it can drive. The unit or agent must run
+  THIS gateway: its main pid (systemd's `MainPID`, the launchd pid) is this process. An
+  ancestor does not count, because one launcher can start two gateways. Else
+  (`service._service_runs_this_process`) the status is `not_live_gateway` and the
+  cutover is refused. Any running unit or agent is asked this first, one that needs a
+  repair (`agent_restart_contract_outdated`, say) or whose unit file was removed included,
+  and its remedy is given only to the gateway it runs. After writing the pointer, the
   cutover asks the manager to restart it (`systemd-run` on Linux, bounded graceful
   `launchctl stop` on macOS), sets the `_MAKE_LIVE_COMMITTED` latch, and returns
   `start_id` for the restart handshake. The next gateway process reads the pointer and
@@ -17411,7 +17418,7 @@ sides. A restart tree-kills app backends, which is why it must not land mid-remo
 
 **Validation order.** Every check runs for `dry_run` too, in this order (first failure
 wins): the target check, the **pod guard** (fail-closed on indeterminate), `already_live`,
-`missing_venv`, `venv_not_executable`, `missing_dist`, then `_make_live_plan` (runs
+`not_live_gateway`, `missing_venv`, `venv_not_executable`, `missing_dist`, then `_make_live_plan` (runs
 `live_target.validate`, catching `InvalidTarget` as `unsafe_path`). The pod guard precedes
 the venv and dist checks so an operator inside a pod gets an actionable refusal before any
 per-checkout state matters. The plan step validates the target path the same way the real

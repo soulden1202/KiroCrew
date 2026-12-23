@@ -455,6 +455,7 @@ async def _make_live_inner(
     the path (its own codes, ``unknown_path`` among them) and it still exists
     (``missing_path``); NOT inside a pod, fail-CLOSED on indeterminate pod status
     (``pod`` / ``pod_indeterminate``); not already live (``already_live``); the
+    running live service is not another gateway's (``not_live_gateway``); the
     worktree has its own executable venv entry point
     (``live_target.target_bin``: ``.venv/bin/kirocrew``, or
     ``.venv/Scripts/kirocrew.exe`` on Windows; else Provision -> ``missing_venv``
@@ -818,6 +819,15 @@ async def _make_live_inner(
                 f"the service definition naming {pending_name}. Make {pending_name} "
                 f"live to complete the cutover, or restart the gateway to apply it."
             ),
+        }
+
+    if unit_status == backends.STATUS_NOT_LIVE_GATEWAY:
+        # The service definition and the restart belong to another gateway. Placed
+        # after the cancel above, which touches only this gateway's own pointer.
+        return {
+            "ok": False,
+            "code": unit_status,
+            "error": await _off(subprocess_executor(), _plan._make_live_status_error, unit_status),
         }
 
     # The checkout's own venv entry point, the one ``live_target.validate`` and the

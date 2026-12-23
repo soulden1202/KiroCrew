@@ -141,7 +141,10 @@ Which = Callable[[str], "str | None"]
 #   agent_restart_contract_outdated
 #               (launchd)  the plist lacks KeepAlive=true or the expected
 #                          ExitTimeOut value for detached graceful restart
+#   not_live_gateway       the running unit/agent does not run this gateway,
+#                          e.g. one started beside it with its own data home
 STATUS_OK = "ok"
+STATUS_NOT_LIVE_GATEWAY = "not_live_gateway"
 #: The foreground gateway is the desktop app's: the CLI refuses to restart it,
 #: and the app restarts it itself.
 STATUS_DESKTOP_SUPERVISED = "desktop_app_supervised"
@@ -247,6 +250,9 @@ class GatewayServiceBackend(Protocol):
         ``None`` means "identity unavailable"; callers MUST degrade to the
         legacy reload-on-first-response behaviour rather than waiting forever.
         """
+
+    async def main_pid(self) -> int | None:
+        """The pid of the unit/agent's main process; ``None`` when none is known."""
 
     async def restart_detached(self) -> tuple[bool, str]:
         """Schedule a restart that survives our own death. ``(ok, error)``."""
@@ -377,6 +383,17 @@ class SystemdBackend:
         # indistinguishable from "unknown" for a handshake, and comparing
         # against a stamp that can never change would hang the UI.
         return None if not val or val == "0" else val
+
+    async def main_pid(self) -> int | None:
+        if not await self._available():
+            return None
+        unit = await self._unit_name()
+        rc, out, _err = await self._run(
+            ["systemctl", "--user", "show", unit, "--property=MainPID", "--value"], timeout=5
+        )
+        val = out.strip()
+        # systemd prints "0" for a unit with no main process.
+        return int(val) or None if rc == 0 and val.isdecimal() else None
 
     async def restart_detached(self) -> tuple[bool, str]:
         """The restart tears down THIS backend, so hand it to a transient
@@ -580,6 +597,10 @@ class LaunchdBackend:
         rc, out = await self._print()
         return None if rc != 0 else self._parse_pid(out)
 
+    async def main_pid(self) -> int | None:
+        pid = await self.start_id()
+        return None if pid is None else int(pid)
+
     async def restart_detached(self) -> tuple[bool, str]:
         """Schedule a bounded graceful restart through launchd.
 
@@ -683,7 +704,8 @@ class LaunchdBackend:
 #: (``user_unit_inactive``, ``agent_not_indirected``,
 #: ``agent_restart_contract_outdated``, ``live_program_missing``): those hosts
 #: have a named remedy, and a foreground kill-and-respawn behind the manager's
-#: back would leave the manager's view of its own job wrong.
+#: back would leave the manager's view of its own job wrong. Also excludes
+#: :data:`STATUS_NOT_LIVE_GATEWAY`, which the cutover refuses.
 FOREGROUND_ELIGIBLE = frozenset({"no_systemd", "no_user_unit", "no_launchd", "no_agent"})
 
 #: ``(port) -> pid | None`` — the pid sidecar the gateway writes beside its
