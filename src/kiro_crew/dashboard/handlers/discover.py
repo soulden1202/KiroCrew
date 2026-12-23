@@ -47,6 +47,7 @@ from kiro_crew.skill_providers.skillsh import SkillsShConfig, SkillsShProvider
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.skills import skills_dir as _skills_dir
 from kiro_crew.skills_body_reads import _decode_skill_text
+from kiro_crew.skills_discovery import in_app_skill_copy
 
 from .prompts import _deny_non_owner_skill_operation, api_skills
 
@@ -626,6 +627,8 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
         _holds_another_skill, provider, _skills_dir() / key, skill_id
     ):
         refused = "overwrite_of_another_skill"
+    elif await asyncio.to_thread(in_app_skill_copy, _skills_dir(), _skills_dir() / key):
+        refused = "overwrite_of_app_skill_copy"  # the next start would undo the install
     if refused:
         return _install_exists(request, provider_name, conflict_key, refused)
 

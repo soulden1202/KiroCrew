@@ -10,6 +10,7 @@ as ``kiro_crew.apps.bridges.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -33,6 +34,7 @@ from kiro_crew.apps.manifest import (
     screen_app_path,
 )
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.constants import APP_SKILL_COPY_MARKER
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
@@ -48,6 +50,47 @@ _RESERVED_SKILL_DIRS = {"auto"}
 _APP_SKILL_LINKS = ".app-skill-links.json"
 _APP_SKILL_LINKS_LOCK = threading.Lock()
 
+#: What ``symlink`` answers on a filesystem that holds no symlinks: EPERM from Linux's
+#: FAT and exFAT drivers, the others from FUSE, network and macOS mounts.
+_LINKS_UNSUPPORTED_ERRNOS = frozenset(
+    {errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}  # the last two differ on macOS
+)
+
+
+def _copy_app_skill(source: Path, dest: Path) -> None:
+    """Copy the skill directory *source* to *dest*, for a data home that cannot link it.
+
+    ``APP_SKILL_COPY_MARKER`` is written first, so even a copy cut short is known as
+    registration's own. A link inside the skill is left out: following it could copy a
+    file from outside the app, and *dest* cannot hold it. Raises ``OSError``, with
+    nothing left at *dest*, when the copy fails.
+    """
+
+    def left_out(folder: str, names: list[str]) -> list[str]:
+        return [
+            name
+            for name in names
+            if name == APP_SKILL_COPY_MARKER
+            or platform_compat.is_link_or_junction(os.path.join(folder, name))
+        ]
+
+    dest.mkdir()
+    try:
+        (dest / APP_SKILL_COPY_MARKER).write_bytes(b"")
+        shutil.copytree(source, dest, ignore=left_out, dirs_exist_ok=True)
+        # copytree keeps a read-only source's modes, which would refuse the next removal.
+        platform_compat.ensure_owner_rwx_dirs(dest)
+    except OSError:
+        platform_compat.rmtree_force(dest)
+        raise
+
+
+def _is_app_skill_entry(path: Path) -> bool:
+    """Whether *path*, in an app's namespace, is a link or copy registration made."""
+    return platform_compat.is_link_or_junction(path) or os.path.lexists(
+        path / APP_SKILL_COPY_MARKER
+    )
+
 
 def _register_skills(
     app_name: str,
@@ -57,6 +100,10 @@ def _register_skills(
     left_out: list[str] | None = None,
 ) -> list[str]:
     """Symlink app skill directories into ~/.kiro/crew/skills/.
+
+    On a data home whose filesystem holds no symlinks (FAT, exFAT) the namespaced
+    path is a marked copy instead, made again by every registration, with no flat
+    entry: a second copy would list the skill twice (``_copy_app_skill``).
 
     Always creates a namespaced link (``skills/{app_name}/{skill_name}``), and
     usually a flat link (``skills/{skill_name}``) too, so the skill scanner finds
@@ -97,6 +144,7 @@ def _register_skills(
     app_skills_dir = skills_root / app_name
     app_skills_dir.mkdir(parents=True, exist_ok=True)
 
+    kept: set[str] = set()
     screened_root = screen_app_path(app_root)
     for skill_path_str in manifest.skills:
         skill_path = app_root / skill_path_str
@@ -104,6 +152,7 @@ def _register_skills(
         if contained is Containment.UNCHECKED:
             # Unverified is not refused: report it as retryable.
             logger.warning("App %s: skill path could not be checked: %s", app_name, skill_path)
+            kept.add(skill_path.name)
             if io_failures is not None:
                 io_failures.append(str(skill_path))
             continue
@@ -150,19 +199,39 @@ def _register_skills(
                     )
                     flat_link = None  # type: ignore[assignment]
 
+        step = "link"
         try:
             # symlink on POSIX; directory junction on non-admin Windows (a plain
             # os.symlink there raises WinError 1314 and would silently drop every
             # app skill for the ordinary user).
-            platform_compat.symlink_or_junction(str(skill_path), str(link_path))
+            try:
+                platform_compat.symlink_or_junction(str(skill_path), str(link_path))
+            except OSError as exc:
+                if exc.errno not in _LINKS_UNSUPPORTED_ERRNOS:
+                    raise
+                logger.info("Copying skill %s, its data home refused a link: %s", skill_name, exc)
+                step = "copy"
+                _copy_app_skill(skill_path, link_path)
+                flat_link = None
             if flat_link is not None:
                 platform_compat.symlink_or_junction(str(skill_path), str(flat_link))
             namespaced = _namespace(app_name, skill_name)
             registered.append(namespaced)
+            kept.add(skill_name)
             logger.info("Registered skill: %s -> %s", namespaced, skill_path)
         except OSError as exc:
-            logger.warning("Failed to link skill %s: %s", skill_name, exc)
-            skipped(skill_path_str, f"the link failed ({exc.strerror or type(exc).__name__})")
+            logger.warning("Failed to %s skill %s: %s", step, skill_name, exc)
+            skipped(skill_path_str, f"the {step} failed ({exc.strerror or type(exc).__name__})")
+
+    # A copy outlives its source, as a link does not: drop each one this pass did not
+    # make again, but keep one whose source could not be checked, for the retry.
+    for entry in list(app_skills_dir.iterdir()):
+        if (
+            entry.name not in kept
+            and _is_app_skill_entry(entry)
+            and not platform_compat.is_link_or_junction(entry)
+        ):
+            platform_compat.rmtree_force(entry)
 
     _write_app_skill_links()
     if registered:
@@ -207,11 +276,9 @@ def _deregister_skills(app_name: str) -> int:
         return 0
     try:
         removed_skills = [
-            item.name
-            for item in app_skills_dir.iterdir()
-            if platform_compat.is_link_or_junction(item)
+            item.name for item in app_skills_dir.iterdir() if _is_app_skill_entry(item)
         ]
-        for item in app_skills_dir.iterdir():
+        for item in list(app_skills_dir.iterdir()):
             # Symlink on POSIX, directory junction on non-admin Windows.
             if platform_compat.is_link_or_junction(item):
                 if item.name in _RESERVED_SKILL_DIRS:
@@ -224,6 +291,8 @@ def _deregister_skills(app_name: str) -> int:
                 if platform_compat.is_link_or_junction(flat_link) and flat_link.resolve() == target:
                     platform_compat.unlink_link_or_junction(flat_link)
                 platform_compat.unlink_link_or_junction(item)
+            elif _is_app_skill_entry(item):
+                shutil.rmtree(item)  # a copy, which has no flat entry, whatever its name
         # Only prune the directory if registration is all that was ever in it.
         # Any surviving real file means this path belongs to something else.
         if any(app_skills_dir.iterdir()):
@@ -364,7 +433,7 @@ def _write_app_skill_links() -> None:
                 elif top.is_dir() and (app_dir(top.name) / INSTALLED_META_FILENAME).is_file():
                     # An installed app's namespace; a user's own folder of links is not one.
                     for link in top.iterdir():
-                        if platform_compat.is_link_or_junction(link):
+                        if _is_app_skill_entry(link):
                             owners[f"{top.name}/{link.name}"] = top.name
                             owner_of_target[os.path.realpath(link)] = top.name
             for name, target in flat_targets.items():

@@ -182,9 +182,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.bridges_skills import (  # noqa: F401
         _APP_SKILL_LINKS,
         _APP_SKILL_LINKS_LOCK,
+        _LINKS_UNSUPPORTED_ERRNOS,
         _RESERVED_SKILL_DIRS,
+        _copy_app_skill,
         _deregister_skills,
         _holds_exactly,
+        _is_app_skill_entry,
         _register_skills,
         _write_app_skill_links,
         reconcile_app_skills,
@@ -204,6 +207,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import asyncio  # noqa: F401
+    import errno  # noqa: F401
     import hashlib  # noqa: F401
     import inspect  # noqa: F401
     import json  # noqa: F401
@@ -301,6 +305,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.config.paths import (  # noqa: F401
         kiro_agents_dir,
+    )
+    from kiro_crew.constants import (  # noqa: F401
+        APP_SKILL_COPY_MARKER,
     )
     from kiro_crew.cron import (  # noqa: F401
         CronPendingMismatch,

@@ -27,6 +27,7 @@ from dashboard_owner_helpers import as_owner
 
 from conftest import make_dir_link
 from kiro_crew import platform_compat
+from kiro_crew.constants import APP_SKILL_COPY_MARKER
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 
@@ -418,6 +419,16 @@ class TestDiscoverInstallStagedSwap:
             assert (skill_dir / "SKILL.md").read_text(encoding="utf-8").endswith("# v2")
             assert sorted(p.name for p in skill_dir.iterdir()) == ["SKILL.md"]
             assert [p.name for p in skill_dir.parent.iterdir()] == ["fake-skill"]
+        finally:
+            await client.close()
+
+    async def test_an_app_skills_copy_is_never_overwritten(self, fake_home, reset_registry):
+        client, _provider, skill_dir = await self._installed(fake_home)
+        try:
+            (skill_dir / APP_SKILL_COPY_MARKER).touch()
+            resp = await client.post("/api/skills/-/discover/install", json=_OVERWRITE)
+            assert (resp.status, (await resp.json())["code"]) == (409, "exists")
+            self._assert_old_intact(skill_dir)
         finally:
             await client.close()
 
