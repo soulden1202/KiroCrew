@@ -185,6 +185,10 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    chat_create: bool | None = None
+    """
+    Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on (amendment, 2026-12-23, proposed).
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -1834,6 +1838,7 @@ class Error1(BaseModel):
                 "grant_request_already_resolved",
                 "resync_required",
                 "payload_too_large",
+                "unsupported_media_type",
                 "capability_unavailable",
                 "entitlement_not_requested",
                 "entitlement_not_held",

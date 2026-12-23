@@ -6,8 +6,8 @@ from typing import Any
 
 from e2e.crew_api_contract_spec import APP, OWNER, Case
 
-#: The features this gateway serves: POST /v1/files and background responses.
-SERVED = {"file_uploads", "background"}
+#: The features this gateway serves: POST /v1/files, background responses and POST /v1/crew/chats.
+SERVED = {"file_uploads", "background", "chat_create"}
 
 
 def _served(features: Any) -> set[str]:

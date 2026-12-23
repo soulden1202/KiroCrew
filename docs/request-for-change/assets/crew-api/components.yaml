@@ -127,6 +127,7 @@ components:
       - grant_request_already_resolved
       - resync_required
       - payload_too_large
+      - unsupported_media_type
       - capability_unavailable
       - entitlement_not_requested
       - entitlement_not_held
@@ -1025,6 +1026,10 @@ components:
             file_uploads:
               type: boolean
               description: Whether POST /v1/files can be used (phase 2).
+            chat_create:
+              type: boolean
+              description: Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared
+                Crew is on (amendment, 2026-12-23, proposed).
         agents:
           type: object
           additionalProperties:

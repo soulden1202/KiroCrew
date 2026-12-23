@@ -62,10 +62,11 @@ FEATURES: Final = (
     "instance_events",
     "webhooks",
     "file_uploads",
+    "chat_create",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
-SERVED_FEATURES: Final[frozenset[str]] = frozenset({"background", "file_uploads"})
+SERVED_FEATURES: Final[frozenset[str]] = frozenset({"background", "chat_create", "file_uploads"})
 
 
 def _agent() -> dict[str, Any]:
@@ -95,6 +96,8 @@ async def _refusal(request: web.Request, path: str) -> web.Response | None:
 
 
 async def _capabilities(request: web.Request) -> web.Response:
+    from kiro_crew.shared_crew.preview import preview_enabled
+
     denied = await _refusal(request, CAPABILITIES_PATH)
     if denied is not None:
         return denied
@@ -121,7 +124,8 @@ async def _capabilities(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "api_version": {"current": CREW_API_VERSION},
-            "features": {name: name in SERVED_FEATURES for name in FEATURES},
+            "features": {name: name in SERVED_FEATURES for name in FEATURES}
+            | {"chat_create": not preview_enabled()},  # that route refuses while it is on
             "agents": {row["id"]: _agent() for row in models},
             "limits": limits,
         }
