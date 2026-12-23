@@ -341,25 +341,34 @@ async def continue_slot_turn(
         # A long turn can push the request it continues out of the window. The guard
         # below counts its tool rows over the older saved rows, as the slot row's
         # has_conversation does, and the older rows are read here only for that
-        # request's card and outside marks. Read before the probes, so prepare_dispatch stays the
-        # last await.
+        # request's card and outside marks. Read before the probes, so
+        # prepare_dispatch stays the last await.
         older_card: bool | None = None
         older_outside = False
         _owner_id = str(getattr(state, "owner_id", "") or "")
-        older_unread = False
+        # Imported here: this module's functions run on chat_handlers' globals.
+        from kiro_crew.dashboard.outside_text import crew_opened
+        from kiro_crew.dashboard.prompt_above import is_opener_row
+
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
-        older_read = any(counts) and not any(row.get("role") == "user" for row in slot.messages)
-        if older_read and counts[0] and state.conversation_log is not None:
-            # Imported here: this module's functions run on chat_handlers' globals.
+        older_read = not any(is_opener_row(row) for row in slot.messages)
+        conv_log = getattr(state, "conversation_log", None)
+        older_unread = older_read and any(counts) and conv_log is None
+        # A request that cannot be found takes both limits, unless the window says the
+        # crew's own row opened this turn.
+        unknown = older_read and not crew_opened(slot.messages)
+        if older_read and conv_log is not None:
             import asyncio
 
             from kiro_crew.dashboard import card_send, outside_text
 
-            older = (state.conversation_log, slot_history_key(slot), counts[0])
+            older = (conv_log, slot_history_key(slot), counts[0])
             try:
-                older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
+                older_card = await asyncio.to_thread(
+                    card_send.older_request_is_card, *older, unknown=unknown
+                )
                 older_outside = await asyncio.to_thread(
-                    outside_text.older_request_is_outside, *older, _owner_id
+                    outside_text.older_request_is_outside, *older, _owner_id, unknown=unknown
                 )
             except Exception:
                 logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
@@ -406,15 +415,17 @@ async def continue_slot_turn(
             await prepare_dispatch()
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
-        # A failed read or a moved count leaves the window to decide. A request the
-        # read does not find, on a chat only the older rows make continuable, is
-        # taken as a card's: its limits, never a person's authority.
+        # A failed read or a moved count leaves the window to decide whether there is
+        # something to continue. The marks a read found stand, and a failed read takes
+        # both when the request is unknown. A chat with no request at all, which only
+        # the older rows make continuable, is taken as a card's: its limits, never a
+        # person's authority.
         window_decides = older_unread or (
             (slot._disk_older_count, slot._disk_older_durable_count) != counts
         )
         floor = holds_conversation(slot.messages, older_rows=False)
-        if window_decides:
-            older_card = None
+        if older_unread and unknown:
+            older_card = older_outside = True
         elif older_read and older_card is None and not floor:
             older_card = True
         if not (floor if window_decides else _has_conversation(slot)):

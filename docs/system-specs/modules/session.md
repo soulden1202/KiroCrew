@@ -62,13 +62,20 @@ them). A turn of 499 or more tool rows pushes its own request out of the 500-row
 window, and `is_turn_interrupted` still reads a trailing error row there as an
 interruption, so the bulk Resume offers the chat. An error row or notices alone
 over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
-same guard and reads that request from the saved rows off the loop
-(`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
-continuation keeps. On a window with no floor, a request the read does not find
-(a heartbeat prompt opened the turn, or the request is more than
-`PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
-gets a person's authority the request may not have had. When the read fails or an
-older-row count moved before the guard runs, the window alone decides. The slot
+same guard and, when the window holds no prompt that opened a turn, reads that
+request from the saved rows off the loop, only for its Dashboard-card and outside
+marks (`card_send.older_request_is_card`, `outside_text.older_request_is_outside`),
+which the continuation keeps. A steer (`meta.steer`) is part of the turn above it, so
+it never stands for the request, in the window or in the saved rows
+(`prompt_above.is_opener_row`). It answers only when it carries a mark itself. When
+the read fails, or ends before the request (more than `PROMPT_ABOVE_SCAN_ROWS` rows
+up, or among archived rows), the continuation takes both limits, unless a row of the
+crew's own (a loop's, a cron delivery's) opened the window's newest turn and says it
+took the chat's mode (`outside_text.crew_opened`). On a window with no
+floor, a chat with no request at all (a heartbeat prompt opened the turn) is taken as
+a card's, so the continuation never gets a person's authority the request may not have
+had. When the read fails or an older-row count moved before the guard runs, the window
+alone decides whether there is something to continue. The slot
 row carries the guard's answer as `has_conversation`, which
 `selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
 Resume's notice gives `slot_empty` a sentence of its own.

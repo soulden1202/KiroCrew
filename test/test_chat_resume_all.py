@@ -409,7 +409,7 @@ def test_a_long_turn_whose_request_cannot_be_read_keeps_the_window_answer(
 ):
     from kiro_crew.dashboard import card_send
 
-    def unreadable(*_args):
+    def unreadable(*_args, **_kwargs):
         raise OSError("transcript unreadable")
 
     monkeypatch.setattr(card_send, "older_request_is_card", unreadable)
@@ -431,7 +431,7 @@ def test_a_long_turn_whose_older_rows_moved_meanwhile_keeps_the_window_answer(
     state = _make_state(tmp_path)
     slot = _cut_long_turn(state)
 
-    def moved(*_args):
+    def moved(*_args, **_kwargs):
         slot._disk_older_count += 1
         return False
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, opener_is_outside
+from kiro_crew.dashboard.prompt_above import is_opener_row, request_rows_before
 from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
 
 if TYPE_CHECKING:
@@ -75,30 +76,49 @@ def request_is_outside(rows: list[dict[str, Any]], owner_id: str = "") -> bool:
     """Whether a Continue of the chat whose window is *rows* continues a turn that took no
     chat mode.
 
-    The newest row that says so answers, else the newest user row's author. A steer is part
-    of the turn above it, so it answers only when it ended that turn's mode.
+    The newest row that says so answers, else the author of the prompt that opened the
+    turn. A steer is part of the turn above it, so it answers only when it ended that
+    turn's mode.
     """
     for row in reversed(rows):
         said = _said(row)
         if said is not None:
             return said
-        if row.get("role") == "user" and not (row.get("meta") or {}).get("steer"):
+        if is_opener_row(row):
             return _another_persons_row(row, owner_id)
     return False
 
 
+def crew_opened(rows: list[dict[str, Any]]) -> bool:
+    """Whether the newest turn in *rows* is one the crew's own row opened (a loop's, a cron
+    delivery's) and that row says the turn took the chat's mode (:func:`note_row`)."""
+    for row in reversed(rows):
+        if is_opener_row(row):
+            return False
+        if row.get("role") != "user" and _said(row) is False:
+            return True
+    return False
+
+
 def older_request_is_outside(
-    conv_log: ConversationLog, key: str, before: int, owner_id: str = ""
+    conv_log: ConversationLog,
+    key: str,
+    before: int,
+    owner_id: str = "",
+    *,
+    unknown: bool = True,
 ) -> bool:
     """:func:`request_is_outside` for a window a long turn has pushed its request out of:
-    the newest request among *key*'s saved rows ``[0, before)``. BLOCKING."""
-    from kiro_crew.dashboard.prompt_above import (
-        PROMPT_ABOVE_SCAN_ROWS,
-        newest_durable_prompt_before,
+    the newest request among *key*'s saved rows ``[0, before)``. BLOCKING. *unknown*
+    when that request may lie further up than ``request_rows_before`` reads."""
+    return any(
+        (
+            unknown
+            if row is None
+            else row_is_outside(row) or (is_opener_row(row) and request_is_outside([row], owner_id))
+        )
+        for row in request_rows_before(conv_log, key, before)
     )
-
-    found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
-    return found is not None and request_is_outside([found[1]], owner_id)
 
 
 def asked_by_owner(request: Any) -> bool | None:

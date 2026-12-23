@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.system_notices import is_subagent_completion_row
@@ -47,6 +48,12 @@ def is_prompt_row(row: object) -> bool:
     if isinstance(meta, dict) and meta.get("steerState") == "retracted":
         return False
     return not is_subagent_completion_row(row.get("content"), meta)
+
+
+def is_opener_row(row: dict[str, Any]) -> bool:
+    """Whether *row* is a prompt that opened a turn: not a steer, which joined a running one."""
+    meta = row.get("meta")
+    return is_prompt_row(row) and not (isinstance(meta, dict) and meta.get("steer"))
 
 
 def newest_prompt_in(rows: list[dict], first_index: int, *, budget: int) -> Found | None:
@@ -84,6 +91,37 @@ def newest_durable_prompt_before(
             return found
         end = start
     return None
+
+
+def request_rows_before(
+    conv_log: ConversationLog, key: str, before: int
+) -> Iterator[dict[str, Any] | None]:
+    """*key*'s durable rows ``[0, before)``, newest first, down to the prompt that opened a turn.
+
+    Tool rows are left out: they open no turn and carry no mark.
+    Ends at that prompt, or at the chat's first row when none opened a turn. ``None``
+    comes last when the prompt may lie further up than this reads: past
+    ``PROMPT_ABOVE_SCAN_ROWS`` rows, or among archived rows. BLOCKING.
+    """
+    from kiro_crew.dashboard import archived_prefix  # circular import: it imports this module
+
+    end = before
+    stop = max(0, before - PROMPT_ABOVE_SCAN_ROWS)
+    while end > stop:
+        page = conv_log.read_messages_chained_page(
+            key, limit=min(_SCAN_PAGE_ROWS, end - stop), before=end
+        )
+        if not page.messages:
+            break
+        for row in reversed(page.messages):
+            if row.get("role") == "tool":
+                continue
+            yield row
+            if is_opener_row(row):
+                return
+        end -= len(page.messages)
+    if end > 0 or archived_prefix.count(conv_log, key) != 0:
+        yield None
 
 
 def scan_durable(conv_log: ConversationLog, key: str, before: int, *, budget: int) -> Found | None:
