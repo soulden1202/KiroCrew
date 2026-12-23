@@ -8466,6 +8466,7 @@ calls the function owning the rule:
 | `catalog` | The three `_iter` tiers, the `skill-catalog-refresh` worker and its generation and epoch fences, admission of stored snapshot rows, root enumeration in precedence order (`_iter_uncached`), disabled-app filtering by owning app (`_owning_app`), expansion of an agent's `skill://` mapping (`_scoped_entries`) and enumerated-name lookup |
 | `listing` | `list_skills` rows, the `owned` hint and delivery counts, the byte-identical duplicate filter, and the reader-side frontmatter helper (`_readable_frontmatter`) every per-turn reader degrades through |
 | `delivery` | `get_context` (bounded directory, required bodies, legacy reader, project bodies) and its ranking, `split_triggered` and `trigger_hint` |
+| `index_rows` | the startup index's header and rows: each row leads with the key `skill_search` reads, the header states the shared root once, and a row outside it, or with a key the exact reader refuses (`release-1..2`), keeps its name and ends with how to load it |
 | `search` | `search_skills_report` (the matches plus that call's `incomplete` flag, as `SkillSearchReport`) and its body matching, exact reads while a first walk runs, and `$skillname` resolution |
 | `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `resolve_tool_read_openings`, `credit_skill_reads`), ledger alias folding and `_record_use` |
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |

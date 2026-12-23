@@ -296,7 +296,7 @@ class TestAdmissionAndSkills:
         builder, _, skills, _, _ = rig
         # Enough rows to outgrow the index allowance: the old 4,950-character
         # share dropped most of 80 names, the fixed allowance names them all.
-        total = 400
+        total = 800
         for i in range(total):
             seed_skill(skills._dir, f"procedure-{i}")
         _settled(skills)
@@ -850,7 +850,7 @@ def test_agent_skill_search_entry_finds_omitted_catalog(rig, monkeypatch):
     builder, _, skills, _, _ = rig
     seed_skill(skills._dir, "notebookquartz")
     # Past the index allowance, so the entry has something to omit.
-    for i in range(400):
+    for i in range(800):
         seed_skill(skills._dir, f"filler-{i}")
     _settled(skills)
     greeting, _ = builder.build_message("hi", True)

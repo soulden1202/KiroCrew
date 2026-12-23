@@ -798,7 +798,7 @@ class TestLazyLoadContext:
         assert full.index("**zz-mine00**") < full.index("**shipped00**")
         # A budget with room for only a few rows still spends it on the user's
         # skill first; the shipped tail goes to the omission footer.
-        tight = loader.get_context(budget=1200)
+        tight = loader.get_context(budget=full.index("- **") + 230)
         assert "**zz-mine00**" in tight
         assert "more skill(s) not shown" in tight
 

@@ -942,10 +942,14 @@ transport protocol. MCP Tool Search discovers tool schemas, not skill bodies.
    the omitted tail. Ordinary trusted project skills also activate on demand,
    through the descriptor-confined reader rather than a mutable checkout path.
 2. **`skills.lazy_load`** (default true) selects the ranked `## Available Skills`
-   index. False selects the shorter search pointer and up to eight names. Both
-   order rows the same way (the user's own skills take up to six of the first
-   eight places, the highest-ranked remaining skills fill the rest) and use the
-   same allowance; mapping never expands it.
+   index. Each row leads with the skill's key, the value `skill_search` reads, and
+   the header names the shared root once, so an agent whose tools leave
+   `skill_search` out still finds `<root>/<key>/SKILL.md`. A row outside that root
+   ends with its own path or `skill_search` call (`skill_runtime/index_rows.py`).
+   False selects the shorter search pointer and up to eight names. Both order rows
+   the same way (the user's own skills take up to six of the first eight places, the
+   highest-ranked remaining skills fill the rest) and use the same allowance; mapping
+   never expands it.
 3. **Required instructions.** The operator's `always: true` bodies share an
    explicit 99,000-byte startup capacity, including rendered headings and framing.
    An unavailable or over-capacity required body fails context construction with an
@@ -1166,7 +1170,7 @@ per-member permission control; both exist today, in the forms above.
 | Replay and recall projection | `src/kiro_crew/context_assembly/replay.py`, `src/kiro_crew/context_assembly/cancelled_turn_rows.py` (the rows a cancelled-turn restore reads), `src/kiro_crew/context.py` (`build_session_replay`, `_recall_rows`) |
 | Memory block contents | `src/kiro_crew/memory.py` (`get_context`, `activity_index`, `get_activity_context`) |
 | Lessons | `src/kiro_crew/learn.py`, `src/kiro_crew/vector_memory_runtime/lesson_write.py` (`write_lesson`), `src/kiro_crew/vector_memory_runtime/lessons.py` (the lesson readers, ranking and tiered rendering) |
-| Skill index, pinned bodies, discovery | `src/kiro_crew/skill_runtime/delivery.py` (`get_context`), `src/kiro_crew/skills_body_reads.py` (`load_skill`) |
+| Skill index, pinned bodies, discovery | `src/kiro_crew/skill_runtime/delivery.py` (`get_context`), `src/kiro_crew/skill_runtime/index_rows.py` (row and header text), `src/kiro_crew/skills_body_reads.py` (`load_skill`) |
 | Trigger matching, and its model-picked override | `src/kiro_crew/trigger_match.py`, `src/kiro_crew/skills_selection.py` (`get_triggered_skills`), `src/kiro_crew/skill_runtime/delivery.py` (`split_triggered`, `trigger_hint`), `src/kiro_crew/decisions/points/skills_select.py` |
 | Which agents get skills | `src/kiro_crew/context.py` (`_skills_injection_plan`), `src/kiro_crew/agent_discovery_parts/skill_scope.py` (`agent_skill_globs`), `src/kiro_crew/agent_discovery_parts/spec_fields.py` (`expand_skill_uri`) |
 | Steering and hooks | `src/kiro_crew/context_assembly/agent_spec.py` (`_load_steering_resources`, `steering_target_admissible`), `src/kiro_crew/hooks.py` |

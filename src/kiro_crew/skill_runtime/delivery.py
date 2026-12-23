@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.skill_runtime import index_rows
 from kiro_crew.skill_runtime import listing as _listing
 
 if TYPE_CHECKING:
@@ -476,13 +477,10 @@ def get_context(
             index_counts_out["total"] = len(on_demand)
     elif on_demand:
         ranked = loader._user_first(sorted(on_demand, key=loader._rank_key, reverse=True))
-        header = (
-            "## Available Skills\n\n"
-            "Search this agent's scope with skill_search(query). "
-            "Browse all pages with skill_search(action='list', offset=0); "
-            "load instructions with skill_search(action='read', key='full/key'). "
-            "Read instructions before use; run scripts from the skill directory.\n\n"
-        )
+        # A key the exact reader refuses ("release-1..2") keeps its file path on the row.
+        by_key = {s["key"] for s in ranked if loader._safe_name(s["key"])}
+        root = index_rows.shared_root([s for s in ranked if s["key"] in by_key])
+        header = index_rows.header(root)
 
         def summary(lines: list[str], hidden: list[dict]) -> str:
             # *hidden* is passed in rather than derived from the row count: the
@@ -501,8 +499,7 @@ def get_context(
             return header + "\n".join(lines + footer)
 
         candidates = [
-            f"- **{s['name']}**: {loader._short_desc(s['description'])} -> "
-            + (f"skill_search('{s['key']}')" if s.get("confine_root") else f"`{s['path']}`")
+            index_rows.row(s, root if s["key"] in by_key else None, loader._short_desc)
             for s in ranked
         ]
         lines: list[str] = []

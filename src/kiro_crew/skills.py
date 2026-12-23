@@ -92,6 +92,7 @@ from kiro_crew.skill_runtime import authoring as _authoring
 from kiro_crew.skill_runtime import auto_skills as _auto_skills
 from kiro_crew.skill_runtime import catalog as _catalog
 from kiro_crew.skill_runtime import delivery as _delivery
+from kiro_crew.skill_runtime import index_rows as _index_rows  # noqa: F401
 from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import search as _search

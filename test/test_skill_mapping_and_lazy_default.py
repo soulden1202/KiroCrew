@@ -85,7 +85,7 @@ class TestLazyLoadDefault:
     def test_bounded_index_is_the_default(self):
         assert KiroCrewConfig().skills.lazy_load is True
 
-    def test_default_entry_is_the_ranked_index_with_paths(self, tmp_path, opened):
+    def test_default_entry_is_the_ranked_index_with_keys(self, tmp_path, opened):
         skills_dir = tmp_path / "skills"
         for n in range(3):
             _skill(skills_dir, f"web-{n}")
@@ -93,7 +93,8 @@ class TestLazyLoadDefault:
         text = loader.get_context(budget=4000)
         assert "## Available Skills" in text
         assert "## Skill discovery" not in text
-        assert str(skills_dir / "web-0" / "SKILL.md") in text
+        assert "- **web-0**: desc for web-0\n" in text
+        assert str(skills_dir / "<key>" / "SKILL.md") in text
 
     def test_short_entry_still_reachable_when_the_flag_is_false(self, tmp_path, opened):
         """`discovery_only` is what the false setting selects; it must still work."""
@@ -160,7 +161,9 @@ class TestFamiliesInTheIndex:
         for n in range(6):
             _skill(skills_dir, f"beta-{n}")
         loader = _loader(tmp_path, opened=opened)
-        text = loader.get_context(budget=1500)
+        # Room past the header for the omission footer and a few rows.
+        rows_start = loader.get_context(budget=100_000).index("- **")
+        text = loader.get_context(budget=rows_start + 300)
 
         assert "more skill(s) not shown here" in text
         families = [line for line in text.splitlines() if "Families not shown:" in line]
@@ -948,7 +951,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
                 continue
             assert f"'big-{n}'" in warned
             assert (
-                f"skill_search('big-{n}')" in context
+                f"-> skill_search(action='read', key='big-{n}')" in context
             ), "a skipped project skill left the directory"
             # Visible in the prompt itself, inside the required block.
             assert f"skill_search(action='read', key='big-{n}')" in "".join(required)
@@ -973,7 +976,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
         delivered = "".join(required)
         assert "b" * 1_000 in delivered
         assert "a" * 30_000 not in delivered
-        assert "skill_search('large')" in context
+        assert "-> skill_search(action='read', key='large')" in context
 
     def test_the_warning_names_the_skill_and_the_revocable_trust_grant(
         self, tmp_path, monkeypatch, opened, caplog
@@ -1011,7 +1014,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
             context = loader.get_context(
                 budget=4000, project_dir=project, project_body_budget=PROJECT_SKILL_BODY_CAP
             )
-        assert "skill_search('gone')" in context
+        assert "-> skill_search(action='read', key='gone')" in context
         assert any("'gone'" in record.getMessage() for record in caplog.records)
 
     def test_a_fitting_body_has_its_own_budget_beside_a_full_operator_cap(

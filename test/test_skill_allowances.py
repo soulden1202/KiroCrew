@@ -199,7 +199,8 @@ class TestSessionStartUsesTheAllowances:
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(
                 f"---\nname: procedure-{n:03d}\ndescription: synthetic procedure number {n} "
-                "that does a specific thing in a specific place\n---\n\nbody\n",
+                "that does a specific thing in a specific place, long enough that the whole "
+                "library outgrows the largest allowance the clamp admits\n---\n\nbody\n",
                 encoding="utf-8",
             )
 
