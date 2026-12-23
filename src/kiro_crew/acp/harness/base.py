@@ -171,6 +171,11 @@ class HarnessReadBack:
     Only MiMo Code's read-back sets it: its signed-in and signed-out hosts advertise
     the same models."""
 
+    bedrock_profile: str = ""
+    """The AWS profile the host's own resolved config names for its Bedrock provider, or
+    ``""``. Only OpenCode's read-back sets it: its mask hides ``~/.aws``, so the
+    session-start notice warns that it cannot load."""
+
 
 class ProcessSession(Protocol):
     """What a :class:`ProcessAdapter` may read, write and ask of the session it launches.

@@ -11638,6 +11638,7 @@
       },
       "gatewayNotice": {
         "agent_no_tools": "{{agent}} hiçbir araç listelemiyor. Bu sohbette komut çalıştırmak, dosya okumak veya MCP sunucularını kullanmak için araçlarını seçin.",
+        "opencode_aws_profile_hidden": "Bu OpenCode sohbeti Amazon Bedrock için {{profile}} AWS profilini belirtiyor. Kiro Crew ~/.aws klasörünü OpenCode'dan bilerek gizler; bu yüzden bir Bedrock API anahtarı kaydetmediyseniz Bedrock çağrısı \"Could not load credentials from any providers\" hatasıyla başarısız olur. Anahtar kaydetmek için ağ geçidi ana makinesindeki bir terminalde `opencode auth login` komutunu çalıştırın, Amazon Bedrock'u seçin, anahtarı kaydedin ve yeni bir sohbet başlatın. Anahtarın IAM kimliği bedrock:CallWithBearerToken iznine sahip olmalıdır.",
         "agent_no_tools_open": "Araçlarını seç",
         "agent_switch_blocked_channel": "{{agent}} adlı ajana geçiş engellendi — bu sohbet, {{channel_agent}} tarafından hizmet verilen bir Slack kanalına bağlı. Sonraki tur o ajanda yeniden başlar.",
         "agent_switch_blocked_crew_mode": "{{agent}} adlı ajana geçiş engellendi — bu sohbet, kendi ajanında kalan Conductor mode kullanıyor. Sonraki tur o ajanda yeniden başlar.",

@@ -899,7 +899,10 @@ sessions share one set of file labels.
 For Amazon Bedrock, give OpenCode a Bedrock API key instead: run `opencode auth login`
 in a terminal on the gateway host and choose Amazon Bedrock. OpenCode saves the key in
 its own `auth.json`, which stays readable to it. The key's IAM identity must allow
-`bedrock:CallWithBearerToken`, and a short-term key lasts at most 12 hours. Codex
+`bedrock:CallWithBearerToken`, and a short-term key lasts at most 12 hours. A new
+OpenCode chat whose Amazon Bedrock provider names an AWS profile (its `profile` option
+in `opencode.json`) says so in a warning before the first prompt, unless
+`AWS_BEARER_TOKEN_BEDROCK` is set. Codex
 keeps only `~/.aws/config`; see [ACP Backend](#acp-backend).
 kiro-cli and KAS sign in with Kiro's own login, and Codex,
 OpenCode, Pi, Goose, DeepSeek, Copilot and Antigravity call whichever provider their own configuration names. Kiro

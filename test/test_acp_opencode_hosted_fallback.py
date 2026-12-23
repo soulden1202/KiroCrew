@@ -296,3 +296,149 @@ class TestAHiddenAwsProfileNamesTheMask:
         text = _format_acp_error(_NO_AWS_CREDENTIAL_ERROR, backend=ACP_BACKEND_CLAUDE)
         assert "Could not load credentials from any providers" in text
         assert "OpenCode" not in text
+
+
+#: ``opencode debug config`` for an ``opencode.json`` whose Bedrock provider names a profile.
+_BEDROCK_PROFILE_CONFIG = (
+    'banner\n{"permission": "ask", "provider": {"amazon-bedrock": '
+    '{"options": {"profile": "mask-test", "region": "us-east-1"}}}}'
+)
+_BEDROCK_MODEL = "amazon-bedrock/anthropic.claude-opus-5-5"
+
+
+def _read_back_profile(tmp_path, monkeypatch, stdout: str):
+    class _Completed:
+        returncode = 0
+        stderr = ""
+
+    _Completed.stdout = stdout
+    monkeypatch.setattr(opencode_mod.subprocess_mod, "run", lambda *_a, **_kw: _Completed())
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    client._process_adapter = process_adapter_for(ACP_BACKEND_OPENCODE)
+    issue, _remedy = opencode_mod._verify_opencode_routing(
+        client, ACP_BACKEND_OPENCODE, ["opencode", "debug", "config"], "{}"
+    )
+    assert issue == ""
+    return getattr(client._harness_read_back(), "bedrock_profile", None)
+
+
+def _provider(backend: str, profile: str, model: str):
+    from kiro_crew.providers.acp import AcpProvider
+
+    provider = AcpProvider.__new__(AcpProvider)
+    client = SimpleNamespace(
+        backend=backend,
+        _model=model,
+        _resolved_model_id=model,
+        _harness_read_back=lambda: HarnessReadBack(bedrock_profile=profile),
+    )
+    provider._client = client
+    return provider
+
+
+def _profile(provider) -> str | None:
+    """The provider's warned profile, or ``None`` on a provider that has no such answer."""
+    read = getattr(provider, "hidden_aws_profile", None)
+    return read() if callable(read) else None
+
+
+def _capture_rows(monkeypatch) -> list:
+    from kiro_crew.dashboard import state as state_mod
+
+    rows: list = []
+
+    def _append(_state, _slot, role, text, cls="", *, meta=None, **_kw):
+        rows.append((role, text, cls, meta))
+
+    monkeypatch.setattr(state_mod, "append_and_surface", _append)
+    return rows
+
+
+class TestAHiddenAwsProfileIsNamedAtSessionStart:
+    """Before the first prompt, the chat says the Bedrock profile cannot load."""
+
+    def test_the_read_back_records_the_bedrock_profile(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("AWS_PROFILE", raising=False)
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+        assert _read_back_profile(tmp_path, monkeypatch, _BEDROCK_PROFILE_CONFIG) == "mask-test"
+
+    def test_aws_profile_alone_records_nothing(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("AWS_PROFILE", "shell-profile")
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+        assert _read_back_profile(tmp_path, monkeypatch, 'banner\n{"permission": "ask"}') == ""
+
+    def test_a_bedrock_key_in_the_env_records_nothing(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "stand-in-key")
+        assert _read_back_profile(tmp_path, monkeypatch, _BEDROCK_PROFILE_CONFIG) == ""
+
+    def test_a_bedrock_session_is_warned_with_the_key_route(self):
+        assert _profile(_provider(ACP_BACKEND_OPENCODE, "mask-test", _BEDROCK_MODEL)) == "mask-test"
+        text = host_auth.hidden_aws_profile_notice("mask-test")
+        assert "'mask-test'" in text
+        assert "Unless you saved a Bedrock API key" in text
+        assert "Could not load credentials from any providers" in text
+        assert "`opencode auth login`" in text
+        # Said before any call, so not as a failed authentication.
+        assert "Bedrock authentication failed" not in text
+
+    def test_a_session_on_no_known_model_yet_is_warned(self):
+        assert _profile(_provider(ACP_BACKEND_OPENCODE, "mask-test", "")) == "mask-test"
+
+    def test_another_provider_model_is_not_warned(self):
+        provider = _provider(ACP_BACKEND_OPENCODE, "mask-test", "anthropic/claude-opus-5-5")
+        assert _profile(provider) == ""
+
+    def test_another_harness_is_not_warned(self):
+        assert _profile(_provider(ACP_BACKEND_CLAUDE, "mask-test", _BEDROCK_MODEL)) == ""
+
+    def test_the_chat_shows_it_once_with_its_notice_name(self, monkeypatch):
+        from kiro_crew.dashboard import aws_profile_notice as notice
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        rows = _capture_rows(monkeypatch)
+        slot = SimpleNamespace(_session_notice_marks=[])
+        provider = _provider(ACP_BACKEND_OPENCODE, "mask-test", _BEDROCK_MODEL)
+        notice.surface_hidden_aws_profile(object(), slot, provider)
+        notice.surface_hidden_aws_profile(object(), slot, provider)
+        meta = gn.gateway_notice_meta(
+            gn.GATEWAY_NOTICE_OPENCODE_AWS_PROFILE_HIDDEN, profile="mask-test"
+        )
+        text = host_auth.hidden_aws_profile_notice("mask-test")
+        assert rows == [("notice", text, "msg msg-warn", meta)]
+
+    def test_a_provider_with_nothing_to_say_shows_no_row(self, monkeypatch):
+        from kiro_crew.dashboard import aws_profile_notice as notice
+
+        rows = _capture_rows(monkeypatch)
+        provider = _provider(ACP_BACKEND_OPENCODE, "", _BEDROCK_MODEL)
+        notice.surface_hidden_aws_profile(object(), SimpleNamespace(), provider)
+        assert rows == []
+
+    def test_an_eager_start_shows_it_before_any_turn(self, monkeypatch):
+        """The first turn finds an eager-started session warm, so the start gives the row."""
+        from kiro_crew.dashboard.chat_turn import eager_spawn
+
+        rows = _capture_rows(monkeypatch)
+
+        async def _kept(*_a, **_kw):
+            return False
+
+        # The owner's functions run on the chat runner's globals, so that is what is patched.
+        glb = eager_spawn._keep_claimed_session.__globals__
+        monkeypatch.setitem(glb, "_remove_if_slot_closed", _kept)
+        monkeypatch.setitem(glb, "_remove_if_bindings_changed", _kept)
+        monkeypatch.setitem(glb, "settle_effort_overlay_clear", lambda *_a, **_kw: None)
+        sessions = MagicMock()
+        sessions.allocation_requested_model.return_value = _BEDROCK_MODEL
+        slot = SimpleNamespace(_session_notice_marks=[])
+        claim = SimpleNamespace(overlay_mark=None, requested_model=_BEDROCK_MODEL)
+        provider = _provider(ACP_BACKEND_OPENCODE, "mask-test", _BEDROCK_MODEL)
+        kept = asyncio.run(
+            eager_spawn._keep_claimed_session(
+                object(), slot, sessions, "k", claim, (provider, True, False), ("",) * 6
+            )
+        )
+        assert kept is True
+        assert [row[3] for row in rows] == [
+            {"notice": "opencode_aws_profile_hidden", "notice_args": {"profile": "mask-test"}}
+        ]

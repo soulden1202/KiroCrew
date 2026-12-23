@@ -13,6 +13,7 @@ from kiro_crew.agent_sdk.kas_telemetry_notice import deliver as deliver_kas_tele
 from kiro_crew.agent_sdk.mcp_problems import APP_CHAT_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
+from kiro_crew.dashboard.aws_profile_notice import surface_hidden_aws_profile
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
     APP_AGENT_REFUSED_KIND,
@@ -1478,6 +1479,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         await surface_claude_project_settings(state, slot, client)
         await _notice_unresolved_control_plane(state, slot, client)
         await surface_harness_project_config(state, slot, client)
+        surface_hidden_aws_profile(state, slot, client)
         _notice_crew_left_out_mcp(state, slot, client)
         await _notice_unread_prompt_file(state, slot, client, turn)
         await offer_project_mcp_cards(

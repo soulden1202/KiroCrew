@@ -1232,6 +1232,41 @@ def reports_hidden_aws_profile(backend: str, text: str) -> bool:
     return backend == ACP_BACKEND_OPENCODE and _AWS_CHAIN_EMPTY in text.casefold()
 
 
+#: The opening of :func:`bedrock_auth_remedy`'s OpenCode text, which a notice given
+#: before any call is made leaves out.
+_BEDROCK_AUTH_FAILED = "Bedrock authentication failed. "
+#: The model-id prefix of OpenCode's Amazon Bedrock provider.
+_OPENCODE_BEDROCK_PREFIX = "amazon-bedrock/"
+
+
+def warns_hidden_aws_profile(backend: str, profile: str, model: str) -> bool:
+    """Whether a session of *backend* on *model* gets the session-start warning that the
+    AWS *profile* its Bedrock provider names cannot load.
+
+    Only OpenCode, whose mask hides ``~/.aws`` where the profile is looked up, on a
+    Bedrock *model* or on no known model yet.
+    """
+    if backend == ACP_BACKEND_OPENCODE and profile:
+        return not model or model.startswith(_OPENCODE_BEDROCK_PREFIX)
+    return False
+
+
+def hidden_aws_profile_notice(profile: str) -> str:
+    """The English session-start warning for an OpenCode session whose Bedrock provider
+    names the AWS *profile* (:func:`warns_hidden_aws_profile`).
+
+    Worded on a condition: a Bedrock API key saved in OpenCode's own ``auth.json`` signs
+    the calls instead of the profile, and that file is OpenCode's own credential, which
+    Kiro Crew never opens to check.
+    """
+    return (
+        f"This OpenCode session names the AWS profile {profile!r} for Amazon Bedrock. "
+        'Unless you saved a Bedrock API key, a Bedrock call fails here with "Could not '
+        'load credentials from any providers". '
+        + bedrock_auth_remedy(ACP_BACKEND_OPENCODE).removeprefix(_BEDROCK_AUTH_FAILED)
+    )
+
+
 def signed_out_message(
     backend: str,
     environ: Optional[Mapping[str, str]] = None,

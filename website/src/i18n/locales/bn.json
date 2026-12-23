@@ -11003,6 +11003,7 @@
         "member_rebind_kept_agent": "{{bot}} এখন {{agent}}-এ সেট করা আছে, কিন্তু এই চ্যাটটি এখনও {{recorded}} চালাচ্ছে, যে এজেন্ট দিয়ে এটি শুরু হয়েছিল। {{agent}} ব্যবহার করতে {{bot}}-এর সাথে একটি নতুন চ্যাট শুরু করো।",
         "member_harness_elsewhere": "{{bot}} নিজের চ্যাটে {{bot_harness}}-এ চলে, আর এই চ্যাটটি {{chat_harness}}-এ থেকে যায়। {{bot_harness}} ব্যবহার করতে {{bot}}-এর নিজের চ্যাট খোলো।",
         "agent_no_tools": "{{agent}}-এ কোনো টুল দেওয়া নেই। এই চ্যাটে কমান্ড চালাতে, ফাইল পড়তে বা MCP সার্ভার ব্যবহার করতে এর টুল বেছে নাও।",
+        "opencode_aws_profile_hidden": "এই OpenCode চ্যাট Amazon Bedrock-এর জন্য AWS প্রোফাইল {{profile}} উল্লেখ করে। Kiro Crew ইচ্ছাকৃতভাবে ~/.aws OpenCode থেকে লুকিয়ে রাখে, তাই তুমি Bedrock API কী সেভ না করে থাকলে Bedrock কল \"Could not load credentials from any providers\" দিয়ে ব্যর্থ হয়। কী সেভ করতে gateway হোস্টের টার্মিনালে `opencode auth login` চালাও, Amazon Bedrock বেছে নিয়ে কী সেভ করো, তারপর নতুন চ্যাট শুরু করো। কী-এর IAM পরিচয়ে bedrock:CallWithBearerToken-এর অনুমতি থাকতে হবে।",
         "workflow_no_reply": "Kiro Agent এই চ্যাটে ওয়ার্কফ্লোর কোনো উত্তর দেয়নি।",
         "agent_no_tools_open": "এর টুল বেছে নাও",
         "mcp_client_credentials_secret_needed_single": "{{names}} সংযুক্ত নয়। এর OAuth ক্লায়েন্টের একটি ক্লায়েন্ট সিক্রেট দরকার, আর {{productName}}-এর কাছে পাঠানোর মতো কোনো সিক্রেট নেই। MCP সার্ভার পেজে সার্ভারের সারিতে এটি যোগ করো, তারপর একটি নতুন চ্যাট শুরু করো।",

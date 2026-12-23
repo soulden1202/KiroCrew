@@ -4955,6 +4955,7 @@
         "member_rebind_kept_agent": "{{bot}} is now set to {{agent}}, but this chat keeps running {{recorded}}, the agent it started with. Start a new chat with {{bot}} to use {{agent}}.",
         "member_harness_elsewhere": "{{bot}} runs on {{bot_harness}} in its own chat, and this chat stays on {{chat_harness}}. Open {{bot}}'s own chat to use {{bot_harness}}.",
         "agent_no_tools": "{{agent}} lists no tools. Choose its tools to run commands, read files or use MCP servers in this chat.",
+        "opencode_aws_profile_hidden": "This OpenCode chat names the AWS profile {{profile}} for Amazon Bedrock. Kiro Crew hides ~/.aws from OpenCode on purpose, so unless you saved a Bedrock API key, a Bedrock call fails with \"Could not load credentials from any providers\". To save one, run `opencode auth login` in a terminal on the gateway host, choose Amazon Bedrock and save the key, then start a new chat. The key's IAM identity must allow bedrock:CallWithBearerToken.",
         "workflow_no_reply": "Kiro Agent did not reply to the workflow in this chat.",
         "agent_no_tools_open": "Choose its tools",
         "mcp_client_credentials_secret_needed_single": "{{names}} is not connected. Its OAuth client needs a client secret, and {{productName}} has none to send. Add it on the server's row under MCP Servers, then start a new chat.",

@@ -1347,6 +1347,11 @@ async def _keep_claimed_session(
             sessions.allocation_requested_model(session_key) or claim.requested_model
         )
     _clear_eager_spawn_failures(slot)
+    # The chat's first turn finds this session warm (not new), so the new-session
+    # warning that turn would give is given here, before any prompt.
+    from kiro_crew.dashboard.aws_profile_notice import surface_hidden_aws_profile
+
+    surface_hidden_aws_profile(state, slot, provider)
     return True
 
 

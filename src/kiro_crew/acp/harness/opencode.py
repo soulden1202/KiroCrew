@@ -784,6 +784,7 @@ def _verify_opencode_routing(
     read_back.config_mcp_servers = config_servers
     configured_model = resolved.get("model")
     read_back.config_model = configured_model.strip() if isinstance(configured_model, str) else ""
+    read_back.bedrock_profile = _opencode_bedrock_profile(resolved, env)
     seeded_denies = _opencode_seeded_deny_rules(config_content, setting_key)
     # Which of Crew's deny rules the harness's own resolution keeps in force. A rule
     # that lost is normally not a refusal: the projection withholds its server.
@@ -849,6 +850,25 @@ def _verify_opencode_routing(
             _OPENCODE_TASK_TOOL,
         )
     return "", ""
+
+
+def _opencode_bedrock_profile(resolved: dict, env: dict[str, str]) -> str:
+    """The AWS profile opencode's ``amazon-bedrock`` provider names, or ``""``.
+
+    Only the provider's own ``options.profile`` counts: an ``AWS_PROFILE`` in the
+    environment is often there for other tools. ``""`` too when the child's
+    environment carries ``AWS_BEARER_TOKEN_BEDROCK``, a Bedrock API key that signs the
+    calls instead. The AWS SDK looks a profile up under ``~/.aws``, which the mask hides
+    from this harness.
+    """
+    if env.get("AWS_BEARER_TOKEN_BEDROCK", "").strip():
+        return ""
+    providers = resolved.get("provider")
+    bedrock = providers.get("amazon-bedrock") if isinstance(providers, dict) else None
+    options = bedrock.get("options") if isinstance(bedrock, dict) else None
+    profile = options.get("profile") if isinstance(options, dict) else None
+    profile = profile.strip() if isinstance(profile, str) else ""
+    return "" if profile == _OPENCODE_MASKED_VALUE else profile
 
 
 def _opencode_task_drives_refusal(backend: str, raw: object) -> bool:
