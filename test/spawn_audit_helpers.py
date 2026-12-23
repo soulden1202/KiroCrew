@@ -749,6 +749,17 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Same classification as l0_probe: a CLI entry point driving an
         # in-process aiohttp sweep with asyncio.run.
         "connections/l1_smoke.py::main",
+        # NOT a gateway spawn: `cloud/host_pod_job.py` is never imported here. Its source
+        # is shipped in a Run Command and runs ON a host an app launched (`ctx.hosts.pod`),
+        # as that host's own user, where it spawns fixed argvs only: `git` against its own
+        # clone of the public repository, `systemctl`/`systemd-run --user`, `journalctl`,
+        # `loginctl show-user`, `sudo -n loginctl enable-linger` and the host's
+        # `kirocrew pod` verbs. Every variable part is checked against a fixed pattern by the gateway
+        # (`cloud/host_pod_scripts.py`) and again by the job, and no shell is used.
+        "cloud/host_pod_job.py::run",
+        # The same program starting ITSELF (`sys.executable` and its own file, with a verb
+        # and arguments it checked) as a detached job on a host not booted with systemd.
+        "cloud/host_pod_job.py::launch",
         "cloud/source.py::_git_tracked_files",
         # `check-attr filter` over the same tracked list: reads attributes, runs
         # no driver, fixed argv, the hardened env. Same classification.
