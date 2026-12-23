@@ -63,17 +63,20 @@ components:
                 sent with grant_paused.'
             limit:
               type: string
-              description: 'Only on concurrency_limit and on a wake''s rate_limited: which limit was hit. event_streams:
+              description: 'Only on concurrency_limit and on a wake''s rate_limited or wake_queue_full: which limit was hit. event_streams:
                 too many event streams, and the client should close the ones it does not use; turns: running and
                 queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant''s
                 wakes of this Bot in this hour are used up; grant_wakes: this grant''s total wakes in this hour
-                are used up. Open enum: later limits use this field too, and a client treats a value it does not
-                know as turns.'
+                are used up. On the owner''s own wake (createOwnerBotWake, amendment, 2026-12-23, proposed): bot_wakes
+                is the wakes of this Bot in the last 5 minutes, and waiting_wakes
+                is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client
+                treats a value it does not know as turns.'
               enum:
               - event_streams
               - turns
               - bot_wakes
               - grant_wakes
+              - waiting_wakes
             final:
               type: object
               description: 'Only on approval_already_resolved: the final result.'
@@ -1438,7 +1441,9 @@ components:
                 description: Read the body with GET /v1/conversations/{id}/items, which needs conversations:read;
                   the event's conversation is this Bot's app-room conversation.
         bot.turn.completed:
-          stream: instance stream, only to the grant that woke this turn
+          stream: instance stream, only to the grant that woke this turn; to the owner for a wake of the owner's
+          description: 'One event per ref. It says the turn ended, not that the work did: workers the turn
+            started may still run. usage is not reported yet.'
           data:
             type: object
             properties:
@@ -4552,6 +4557,27 @@ components:
                   type: invalid_request_error
                   code: payload_too_large
                   message: Input too large.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+    UnsupportedMediaTypeNoQuota:
+      description: '415: unsupported_media_type. The body is not declared application/json. No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            unsupported_media_type:
+              summary: The Content-Type is not application/json.
+              value:
+                error:
+                  type: invalid_request_error
+                  code: unsupported_media_type
+                  message: The Content-Type is not application/json.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     Unprocessable:

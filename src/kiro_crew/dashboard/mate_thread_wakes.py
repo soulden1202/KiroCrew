@@ -25,7 +25,10 @@ cards and commands (:func:`queue_user_action`,
 :mod:`kiro_crew.dashboard.mate_user_actions`) as one ``[User action]`` turn,
 then the reports, then the refs installed apps sent while the thread was busy
 (:func:`app_wakes`, written by :mod:`kiro_crew.dashboard.app_bot_wake`) as one
-turn with crew-log actor ``app``, so app wakes never hold a report back.
+turn with crew-log actor ``app``, so app wakes never hold a report back. The refs of
+the owner's own program wait in the same store under a name no app can have and run
+as their own turn (:mod:`kiro_crew.dashboard.crew_api_owner_bot_wake`); of the two,
+what has waited longer goes first.
 After a person's Stop (:func:`hold_after_stop`) the flush starts nothing until
 the next turn starts in the thread (a person's message, a scheduled check-in, a
 cron or patrol turn, a queued entry; :func:`release_stop_hold`), and that turn's
@@ -449,7 +452,11 @@ def _tasks(state: Any) -> dict[str, asyncio.Task[Any]]:
 
 
 def app_wakes(state: Any) -> dict[str, dict[str, list[str]]]:
-    """App wakes waiting on each thread: thread key -> app name -> refs, in arrival order."""
+    """App wakes waiting on each thread: thread key -> app name -> refs, in arrival order.
+
+    A name with a colon is no app's: it holds the owner's program's refs
+    (``crew_api_owner_bot_wake.is_owner_entry``).
+    """
     wakes = getattr(state, "_mate_app_wakes", None)
     if not isinstance(wakes, dict):
         wakes = {}
@@ -670,7 +677,10 @@ def _stop_holds(state: Any) -> set[str]:
 def hold_after_stop(state: Any, slot: Any) -> None:
     """A person pressed Stop on *slot*: a crewmate thread starts no wake turn for now."""
     if is_crewmate_thread(slot):
+        from kiro_crew.dashboard import crew_api_owner_bot_wake
+
         _stop_holds(state).add(slot.key)
+        crew_api_owner_bot_wake.note_stop(state, slot)
 
 
 def release_stop_hold(state: Any, key: str) -> None:
@@ -701,12 +711,25 @@ def wake_held(state: Any, key: str, slot: Any) -> bool:
     return stop_held(state, key) or (slot is not None and crew_pause.holds_slot(slot))
 
 
+def has_pending(state: Any, key: str) -> bool:
+    """Whether anything waits for the flush of thread *key*."""
+    return bool(
+        _pending(state).get(key)
+        or app_wakes(state).get(key)
+        or _user_actions(state).get(key)
+        or key in _notices(state)
+        or key in _kept_notices(state)
+        or key in _rebind_notices(state)
+    )
+
+
 def _idle(slot: Any) -> bool:
     return not slot.running and not getattr(slot, "_queue", None)
 
 
 async def _flush(state: Any, key: str) -> None:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
+    from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
     from kiro_crew.dashboard.mate_welcome import (
         app_is_stopping,
         dispatch_hidden_turn,
@@ -715,6 +738,9 @@ async def _flush(state: Any, key: str) -> None:
     )
 
     while True:
+        # First, so a held thread's owner refs end too when their Bot is gone. With none
+        # waiting this returns without a wait.
+        runnable = await owner_wake.settle(state, key)
         # Every turn below but the app wake carries the language sentence of
         # wake.preamble and the notice texts, which names the configured tag once
         # one is set (mate_welcome.with_language). A config read, so it runs off the loop,
@@ -745,13 +771,17 @@ async def _flush(state: Any, key: str) -> None:
             # or replaced during the read, so nothing starts and what is pending stays.
             return
         reports = _pending(state).get(key)
-        apps = app_wakes(state).get(key)
+        held = app_wakes(state).get(key) or {}
+        apps = {app: refs for app, refs in held.items() if not owner_wake.is_owner_entry(app)}
+        # What has waited longer goes first: the owner's program's refs, or the apps'.
+        first = next((name for name in held if name in apps or name in runnable), "")
+        owner = "" if first in apps else first
         actions = _user_actions(state).get(key)
         owed = (
             key in _notices(state)
             or key in _kept_notices(state)
             or key in _rebind_notices(state)
-            or bool(apps)
+            or bool(held)
         )
         if not (reports or owed or actions) or slot is None or not is_crewmate_thread(slot):
             # Nothing to say, or the thread is gone: what is pending stays, and
@@ -812,6 +842,11 @@ async def _flush(state: Any, key: str) -> None:
                 human_seen=False,
             )
             logger.info("user action note started on %s (%d line(s))", key, len(actions))
+            continue
+        if _idle(slot) and owner and not reports:
+            if not owner_wake.start_turn(state, slot, owner):
+                # A pause landed first: the refs stay, and Resume schedules this again.
+                return
             continue
         if _idle(slot) and apps and not reports:
             # Waiting reports go first (below), so a steady run of app wakes
@@ -904,7 +939,7 @@ async def _flush(state: Any, key: str) -> None:
         # turn-end tail schedules app wakes before that turn has released the
         # slot, so both wait for the turn to end; the other notices wait for a
         # later turn end to schedule them again.
-        if not reports and not apps and not actions and key not in _rebind_notices(state):
+        if not reports and not held and not actions and key not in _rebind_notices(state):
             return
         if reports and _idle(slot) and not language_read:
             # The thread went idle during the reads above: the next pass reads the tag.
@@ -1145,14 +1180,7 @@ def note_turn_end(
                 link=thread_url(creator.agent, slot.key),
             )
         elif is_crewmate_thread(slot):
-            if (
-                _pending(state).get(slot.key)
-                or app_wakes(state).get(slot.key)
-                or _user_actions(state).get(slot.key)
-                or slot.key in _notices(state)
-                or slot.key in _kept_notices(state)
-                or slot.key in _rebind_notices(state)
-            ):
+            if has_pending(state, slot.key):
                 schedule_flush(state, slot.key)
             if slot.key not in _notice_checked(state):
                 # A thread that was not open at startup is offered its notice here.

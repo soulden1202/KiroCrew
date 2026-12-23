@@ -258,6 +258,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     _STARTED_TURN_CONSUMPTION,
     _arm_queued_delivery_settlement,
     _drain_parked_queues,
+    _is_own_recovery,
     _memory_preparation_pending,
     _start_next_queued_turn,
     drain_idle_parent_queue_for_stall,

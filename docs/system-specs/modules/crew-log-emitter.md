@@ -1278,7 +1278,7 @@ the finding: an unnamed site records `user`.
 | `slack/gateway` sub-agent injection | a sub-agent completion | `subagent` |
 | `chat_runner` synthesis dispatch | the sub-agent synthesis prompt | `subagent` |
 | `handlers/taskrunner` (plan, result) | a task-runner summary | `gateway` |
-| `mate_welcome.dispatch_hidden_turn` | a hidden gateway-composed prompt | `gateway`, or `app` from `app_bot_wake` |
+| `mate_welcome.dispatch_hidden_turn` | a hidden gateway-composed prompt | `gateway`, or `app` from `app_bot_wake` and `crew_api_owner_bot_wake` |
 | `apps/chat_slot_sdk` | an app's own chat-slot turn | `app` |
 | `chat_turn/agent_started._on_agent_turn` | a turn the backend agent started on its own | `agent` |
 | `chat_turn/slash_commands` prompt expansion | the expanded `@prompt` re-entry | the carrying turn's actor |
