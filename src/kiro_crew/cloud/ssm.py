@@ -141,12 +141,14 @@ def run_command(
     *,
     run_as: str = "ec2-user",
     total_wait: int = _CMD_TOTAL_WAIT,
+    poll_secs: float = _CMD_POLL_INTERVAL,
 ) -> CommandResult:
     """Run a shell ``command`` on the instance via SSM and return its output.
 
     Uses ``AWS-RunShellScript``; wraps the command in ``sudo -u <run_as> -i`` so
     it runs as the KiroCrew user with a login shell (PATH, home). Blocks until
-    the invocation completes or ``total_wait`` elapses.
+    the invocation completes or ``total_wait`` elapses, reading the invocation every
+    *poll_secs* (at least one second).
 
     ``run_as`` is charset-validated (Unix username shape) even though every
     caller uses the default today — this is the SSM command chokepoint, so the
@@ -177,7 +179,7 @@ def run_command(
         raise aws.AWSError("ssm send-command returned no CommandId", action="ssm:SendCommand")
 
     deadline = total_wait
-    waited = 0
+    waited = 0.0
     while True:
         rc, out, err = aws.run_aws(
             [
@@ -214,8 +216,9 @@ def run_command(
         # "InvocationDoesNotExist" briefly after send — keep polling.
         if waited >= deadline:
             return CommandResult(status="TimedOut", stdout="", stderr=err, exit_code=-1)
-        _sleep(_CMD_POLL_INTERVAL)
-        waited += _CMD_POLL_INTERVAL
+        interval = max(1.0, float(poll_secs))
+        _sleep(interval)
+        waited += interval
 
 
 def build_port_forward_argv(

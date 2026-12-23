@@ -13005,6 +13005,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.READ_METHODS` (`"GET"`, `"HEAD"`) refused as `write_not_allowed` (reads only, no write switch), then `api_path`, a body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped; its answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
 | In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
 | In-process context (level 105) | `await ctx.hosts.overview()`, `providers()`, `limits()`, `list()`, `launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True)`, `status(job_id)`, `remove(job_id)`, `ctx.hosts.Refused`, `ctx.hosts.Failed` | `apps.hosts_sdk.AppHostsSDK`, gated by `hosts_grant.HOSTS.refusal` (`permissions.hosts`) on every call; the owner's `app_hosts` limits; `dashboard.cloud_launch_start.start_launch` (the limit read again in its `admit` hook, inside the launch lock), `cancel_launch` and `destroy_crew` on the gateway's `DashboardState`; one `hosts.*` row as `app:<name>` per call |
+| In-process context (level 106) | `await ctx.hosts.pod(job_id, verb, name, *, checkout="", commit="", lines=50, fetch_bases=False)`, `pod_api(job_id, name, method, path, body=None)`, `pod_open(job_id, name, *, request)`, `pod_close(job_id, name)` | `apps.host_pods_sdk`, behind `hosts_grant.HOSTS.refusal`; the job's own host and `LaunchJob.app_pods`; `cloud.host_pod_bundle.build`, `cloud.host_pod_transport.run_verb` (`cloud.ssm.run_command`), `send_bundle` and `open_forward` (`cloud.ssm.open_port_forward`); `pods_sdk.host_owner_refusal` for `pod_open`; one `hosts.pod.*` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -15050,6 +15051,61 @@ Pinned by `test/test_app_hosts_sdk.py`, `test/test_app_hosts_failed_launch.py`,
 `test/test_token_auth_credential_scope.py` (the forget entry through the real scope
 check), `website/src/test/appSdkScopedApi.test.tsx` (the page's) and
 `website/src/test/TrustAppModalHosts.test.tsx`.
+
+**Pods on an app's hosts** (level 106). An agent verifies an unfinished change on a real
+remote machine by running a pod of it there. `ctx.hosts.pod`, `pod_api`, `pod_open` and
+`pod_close` (`apps/host_pods_sdk.py`) do that behind the same grant, on a host the app
+launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's host").
+
+* *Only the app's.* The job id resolves through `AppHostsSDK._own_job`; the instance id,
+  profile and region come from that job, and the host must be a finished, standing one
+  whose lane's descriptor declares a `pod_transport` (`host_not_ready`,
+  `pods_unsupported`; `host_pods_sdk.lane_pod_parts` reads it from
+  `offered_provisioners()`, never a lane id). A host asked to go (`removal_requested_at`
+  set, the view's `removing`) is `host_not_ready` too, both at the ready check and again
+  under the launch lock when `up` records the pod. A lane that declares `run` alone refuses an
+  `up` that needs a bundle (`pod_send_unsupported`, after the bundle is built and before
+  anything runs) and `pod_open` (`pod_open_unsupported`, before anything runs). Since level
+  106, `providers()` rows carry `pods` and each host view `pods_offered`
+  (`host_pods_sdk.pods_offered`: `False`, or `{"send", "open"}`). A row is
+  `hosts_sdk.lane_row`: plain descriptor data an app draws a one-step launch dialog from,
+  `{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes",
+  "default_size"}`, from `RemoteProvisioner.short_label`, `pod_transport` and
+  `billed_to_owner` (`False` when a lane does not say), and the owner's `app_hosts.sizes`
+  (the first is the default). Each key is one the lanes in this repository fill; a key
+  only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
+  `LaunchJob.app_pods`, written under the launch lock; every verb but `up` refuses another
+  name (`unknown_pod`). Every `remove_host` pass on a host that may still run (the app's `remove`
+  and each sweep retry) closes the host's forwards before its teardown, and the pass that
+  records the host removed empties `app_pods`. A failed launch that left nothing, which an
+  app can still read for a day, is `host_not_ready` to every pod call, counts against no
+  limit, and is recorded removed with no forward closed and no teardown run. At most `host_pods_sdk.MAX_PODS_PER_HOST` (3) a host.
+* *Closed verbs, fixed argv.* `pod(job_id, verb, name, *, checkout, commit, lines)` takes a
+  verb of `VERBS` (`up`, `status`, `restart`, `down`, `logs`; `unknown_verb` otherwise,
+  before anything is read) and a pod name of `[a-z0-9][a-z0-9-]{0,39}` that
+  `pod.runtime.validate_new_name` accepts. `up` takes an absolute *checkout* whose `HEAD`
+  is *commit* (40 hex). The host runs `cloud/host_pod_job.py` through a script
+  `cloud/host_pod_scripts.script` builds, every argument matched to a fixed pattern and
+  `shlex.quote`d.
+* *Reads.* `pod_api` takes `GET` or `HEAD` only (`write_not_allowed`) and asks the pod with `GET` for either (the gateway asks the host job for `GET`, and the host job asks the pod for `GET`, as `ctx.pods.api` does), refuses a body, a
+  path off `host_pod_scripts.API_PATH` and the routes `is_credential_route` or
+  `is_owner_only_read` names (`credential_route`), all before anything is sent, then runs
+  the host's own `kirocrew pod api` and passes the answer through `redacted_for_app`.
+  Logs pass the same pass. No pod credential reaches the gateway for a read.
+* *Opening.* `pod_open(job_id, name, *, request)` applies `pods_sdk.host_owner_refusal`
+  (the rule `ctx.pods.mint_token` applies: `no_request`, `app_token`, `not_owner`), opens a
+  forward from a `127.0.0.1` port to the pod's port, takes the pod's token over a second,
+  short forward from the host's handout (started with the SHA-256 of a one-time secret, so
+  no script or output holds the token), and returns the URL for that
+  response only. Forwards live on
+  `DashboardState.app_host_pod_forwards`, at most `MAX_FORWARDS_PER_APP` (4) an app, and
+  close after `FORWARD_SECS` (2 hours), on `pod_close`, on `down`, on `hosts_sdk.remove_host`
+  (the lifetime sweep included) and at exit.
+* *Audited.* One row per call: `hosts.pod.up`, `.status`, `.restart`, `.down`, `.logs`,
+  `hosts.pod.api`, `hosts.pod.open`, `hosts.pod.close`, naming the job, the pod and the
+  commit's first 12 digits, never a token.
+
+Pinned by `test/test_app_host_pods_sdk.py`.
 
 **Not in it yet.** The names the apps reach that this package does not cover stay
 private and keep their `_host.py` gap: chat slot and auto-nudge internals (they belong

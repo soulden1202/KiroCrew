@@ -1346,6 +1346,14 @@ class CapabilityManager(Protocol):
 BUILTIN_PROVISIONER_ID = "aws_ec2"
 
 
+from kiro_crew.platform.interfaces_pods import (  # noqa: E402,F401 - re-exported
+    PodForward,
+    PodRunResult,
+    PodTransport,
+    PodTransportError,
+    pod_parts,
+)
+
 # The boot-layer extension points above stay in this module. The other two kinds live in
 # sibling modules and are re-exported here, so ``kiro_crew.platform.interfaces`` stays the
 # one import path: ``interfaces_runtime`` (runtime-service / frontend) and
