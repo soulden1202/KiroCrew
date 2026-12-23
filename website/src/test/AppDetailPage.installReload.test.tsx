@@ -92,4 +92,18 @@ describe('AppDetailPage — post-install reload', () => {
     await waitFor(() => expect(screen.getByText(i18nT('pages.appDetailPage.install_complete'))).toBeTruthy())
     expect(screen.getByText('cloning secretary')).toBeTruthy()
   })
+
+  it.each(['during', 'after'])('offers Uninstall for a former built-in adopted %s the first read', async (when) => {
+    let endRead: () => void = () => {}
+    listRegistry.mockReturnValueOnce(new Promise((resolve) => { endRead = () => resolve({ apps: [] }) }))
+    getApp.mockResolvedValue({ ...INSTALLED, adoption: { state: 'adopted' } })
+    getApp.mockResolvedValueOnce({ ...INSTALLED, origin: 'builtin', lifecycle: 'locked', adoption: { state: 'staged' } })
+    renderDetail()
+    await waitFor(() => expect(getApp).toHaveBeenCalledTimes(1))
+    if (when === 'after') { endRead(); await screen.findByText(i18nT('pages.appDetailPage.adoption.staged', { name: 'Secretary' })) }
+    act(() => { window.dispatchEvent(new Event('mc:apps-changed')) })
+    expect(screen.queryByText(i18nT('pages.appDetailPage.loading_app_details')) === null).toBe(when === 'after')
+    endRead()
+    expect(await screen.findByRole('button', { name: i18nT('pages.appDetailPage.uninstall') })).toBeTruthy()
+  })
 })
