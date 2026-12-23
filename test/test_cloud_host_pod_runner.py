@@ -209,6 +209,28 @@ def test_a_host_without_git_is_refused_no_tools_with_nothing_run(tmp_path) -> No
     assert not (Path(env["HOME"]) / "kirocrew-host-pods").exists()
 
 
+def test_a_base64_that_takes_only_capital_d_still_writes_the_job(tmp_path) -> None:
+    """An older macOS ``base64`` decodes with ``-D`` and refuses ``-d``."""
+    real = shutil.which("base64")
+    if real is None:
+        pytest.skip("base64 is not on this machine")
+    tools = ("gunzip", "gzip", "git", "mkdir", "mv", "rm", "python3")
+    bin_dir, env = _shell_with(tmp_path, tools)
+    old_mac = bin_dir / "base64"
+    old_mac.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in -d) echo "base64: invalid option -- d" >&2; exit 64;; '
+        f'-D) exec {real} -d;; esac\nexec {real} "$@"\n',
+        encoding="utf-8",
+    )
+    old_mac.chmod(0o755)
+    _run_script(tmp_path, hps.script("status", POD), bin_dir, env)
+    [folder] = (Path(env["HOME"]) / "kirocrew-host-pods").glob("job-*")
+    for name in hps.JOB_FILES:
+        shipped = Path(job_mod.__file__).with_name(name).read_text(encoding="utf-8")
+        assert (folder / name).read_text(encoding="utf-8") == shipped
+
+
 def test_a_host_without_python_is_refused_no_python_with_nothing_run(tmp_path) -> None:
     bin_dir, env = _shell_with(tmp_path, ("base64", "gunzip", "git"))
     code, answer = _run_script(tmp_path, hps.script("status", POD), bin_dir, env)
@@ -234,4 +256,26 @@ def test_the_job_python_floor_is_the_jobs_own() -> None:
     source = Path(job_mod.__file__).read_text(encoding="utf-8")
     assert "from __future__ import annotations" in source and hps.JOB_PYTHON == (3, 7)
     assert "sys.version_info >= (3, 7)" in hps.script("status", POD)
-    assert hashlib.sha256(source.encode()).hexdigest()[:12] in hps.script("status", POD)
+    hasher = hashlib.sha256()
+    for name in hps.JOB_FILES:
+        hasher.update(name.encode() + b"\0" + Path(job_mod.__file__).with_name(name).read_bytes())
+    assert f'K="$D/job-{hasher.hexdigest()[:12]}"' in hps.script("status", POD)
+
+
+def test_the_job_runs_from_its_folder_with_its_sibling_and_nothing_left_half_written(
+    tmp_path,
+) -> None:
+    """The script writes the job and its sibling into one folder, the job last, and the job
+    imports the sibling from there (it never imports Kiro Crew on the host)."""
+    tools = ("base64", "gunzip", "gzip", "git", "mkdir", "mv", "rm", "python3")
+    bin_dir, env = _shell_with(tmp_path, tools)
+    env["KCHP_LOGIN_PATH"] = ""
+    code, answer = _run_script(tmp_path, hps.script("status", POD), bin_dir, env)
+    assert code == 0 and answer["ok"] is True, answer
+    root = Path(env["HOME"]) / "kirocrew-host-pods"
+    assert sorted(p.name for p in root.iterdir()) == ["job-" + hps.job_digest()]
+    assert sorted(p.name for p in (root / ("job-" + hps.job_digest())).glob("*.py")) == sorted(
+        hps.JOB_FILES
+    )
+    again, answer = _run_script(tmp_path, hps.script("status", POD), bin_dir, env)
+    assert again == 0 and answer["ok"] is True

@@ -28,6 +28,10 @@ MAX_LIVE_PER_APP_MAX = 20
 DEFAULT_LIFETIME_HOURS = 4
 LIFETIME_HOURS_MIN = 1
 LIFETIME_HOURS_MAX = 72
+#: ``app_hosts.max_attached_per_app`` default: the most machines the owner attaches for one app.
+DEFAULT_MAX_ATTACHED_PER_APP = 3
+MAX_ATTACHED_PER_APP_MIN = 0
+MAX_ATTACHED_PER_APP_MAX = 20
 #: ``app_hosts.sizes`` default: the two cheapest EC2 size tiers (``cloud/sizes.py``).
 DEFAULT_SIZES: tuple[str, ...] = ("light", "light-x86")
 #: The most size keys the list keeps, and the longest key.
@@ -69,6 +73,15 @@ class AppHostsConfig:
             "each launch: a host keeps the lifetime it was launched with.",
         ),
     )
+    max_attached_per_app: int = field(
+        default=DEFAULT_MAX_ATTACHED_PER_APP,
+        metadata=_meta(
+            "Attached machines per app",
+            "The most machines you already have, reached over SSH, that you may attach "
+            "for one app. They cost nothing here and have no lifetime, so they do not count "
+            "against Hosts per app. 0 stops attaching. Default 3; loads clamped to [0, 20].",
+        ),
+    )
     sizes: list[str] = field(
         default_factory=lambda: list(DEFAULT_SIZES),
         metadata=_meta(
@@ -97,6 +110,12 @@ class AppHostsConfig:
             ),
             lifetime_hours=reader.read(
                 "lifetime_hours", _safe_int, LIFETIME_HOURS_MIN, LIFETIME_HOURS_MAX
+            ),
+            max_attached_per_app=reader.read(
+                "max_attached_per_app",
+                _safe_int,
+                MAX_ATTACHED_PER_APP_MIN,
+                MAX_ATTACHED_PER_APP_MAX,
             ),
             sizes=sizes,
         )

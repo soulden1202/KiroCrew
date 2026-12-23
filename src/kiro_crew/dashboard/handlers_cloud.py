@@ -38,7 +38,7 @@ from aiohttp import web
 
 from kiro_crew import github_runner
 from kiro_crew.cloud import connect as connect_mod
-from kiro_crew.cloud import ec2, iam
+from kiro_crew.cloud import ec2, iam, launch_api_key
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud import login as login_mod
 from kiro_crew.cloud import sizes
@@ -736,6 +736,10 @@ async def api_cloud_launch_list(request: web.Request) -> web.Response:
 
     if teammate_passes_owner_gate(request):
         jobs = [j for j in jobs if j.provider_id not in _HOST_OWNER_ONLY_LANES]
+    # A machine attached for an app is not a launch (GET /api/hosts/attached lists them).
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    jobs = [j for j in jobs if not is_attached(j)]
     _audit("launch_list", "success")
     return web.json_response({"jobs": [j.to_dict() for j in jobs]})
 
@@ -881,7 +885,10 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     """POST /api/cloud/launch — start a launch job.
 
     Body: ``{provider_id?, profile, region, size_key, subnet_id?, instance_type?,
-    login_target?, confirm_recipient?}``. ``subnet_id`` pins a built-in EC2 launch to
+    login_target?, confirm_recipient?, skip_signin?, sign_in?}``. ``sign_in`` is
+    ``device_code``, ``api_key`` (the crew signs in with this computer's saved
+    ``KIRO_API_KEY``, refused ``no_saved_key`` without one) or ``skip``; absent,
+    ``skip_signin`` decides. ``subnet_id`` pins a built-in EC2 launch to
     that subnet; ``instance_type`` launches a type the Region offers instead of the
     ``size_key`` tier (see ``handlers_cloud_instance_types``).
     ``confirm_recipient`` is the credential recipient the operator confirmed, required by any
@@ -923,6 +930,16 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "skip_signin must be true or false", "code": "invalid_body"}, status=400
         )
+    # How the crew signs in (``cloud/launch_api_key.py``): absent, skip_signin decides.
+    try:
+        skip, signin_mode = launch_api_key.sign_in_choice(body.get("sign_in"), skip_signin)
+    except ValueError as e:
+        return web.json_response({"error": str(e), "code": "invalid_body"}, status=400)
+    if "skip_signin" in body and "sign_in" in body and skip != skip_signin:
+        return web.json_response(
+            {"error": "sign_in and skip_signin disagree", "code": "invalid_body"}, status=400
+        )
+    skip_signin = skip
     # The Kiro identity the crew signs in as — validated HERE, at the owner-only
     # HTTP boundary, before anything is persisted or reaches a remote shell.
     # An absent block is the Builder ID default (a pre-seam client body launches
@@ -943,6 +960,14 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     except LoginTargetError as e:
         _audit("launch_create", "denied", error=f"invalid login target: {e}")
         return web.json_response({"error": str(e), "code": "invalid_login_target"}, status=400)
+    if signin_mode == launch_api_key.SIGNIN_API_KEY and not login_target.is_default:
+        return web.json_response(
+            {
+                "error": "a Kiro API key signs in as its own account; leave login_target out",
+                "code": "invalid_login_target",
+            },
+            status=400,
+        )
     try:
         subnet_id = ec2.validate_subnet_id(str(body.get("subnet_id") or "").strip())
         if subnet_id and provider_id != BUILTIN_PROVISIONER_ID:
@@ -1048,6 +1073,7 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             skip_signin=skip_signin,
             instance_type=instance_type,
             confirm_recipient=confirm_recipient,
+            signin_mode=signin_mode,
         )
     except LaunchRefused as denial:
         _audit(

@@ -321,3 +321,36 @@ def test_a_taken_receiver_port_is_refused_port_busy_before_a_job_starts(
             job_mod.start(args)
     assert caught.value.code == "port_busy"
     assert not (tmp_path / "kirocrew-host-pods" / "pods" / "pod-a" / "state.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("then", "now", "code"),
+    [("boot-1", "boot-2", "host_restarted"), ("boot-1", "boot-1", "pod_stopped")],
+)
+def test_a_pod_down_since_up_reads_failed_and_says_whether_the_host_restarted(
+    tmp_path, monkeypatch, then, now, code
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "kirocrew-host-pods"))
+    monkeypatch.setattr(job_mod, "pod_bin", lambda _name: "/bin/true")
+    monkeypatch.setattr(
+        job_mod, "pod_json", lambda *a, **k: {"status": "down", "port": 0, "health": 0}
+    )
+    monkeypatch.setattr(job_mod, "boot_id", lambda: now)
+    job_mod.write_state("pod-a", phase="up", commit="a" * 40, boot_id=then)
+    seen = job_mod.status("pod-a")
+    assert seen["phase"] == "failed" and seen["error"].startswith(code + ":")
+    assert seen["pod"]["status"] == "down"
+    assert job_mod.status("pod-a")["phase"] == "failed"
+
+
+def test_a_running_pod_still_reads_up(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "kirocrew-host-pods"))
+    monkeypatch.setattr(job_mod, "pod_bin", lambda _name: "/bin/true")
+    monkeypatch.setattr(job_mod, "pod_json", lambda *a, **k: {"status": "up", "health": 200})
+    job_mod.write_state("pod-a", phase="up", commit="a" * 40, boot_id="b")
+    assert job_mod.status("pod-a")["phase"] == "up"
+    assert job_mod.boot_id() == "" or len(job_mod.boot_id()) >= 8

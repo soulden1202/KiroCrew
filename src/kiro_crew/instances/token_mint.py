@@ -24,7 +24,8 @@ import logging
 import os
 import re
 import shutil
-from typing import NamedTuple
+import subprocess
+from typing import Any, NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import ssm as cloud_ssm
@@ -695,6 +696,26 @@ async def spawn_one_shot_ssh(
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+    )
+
+
+def popen_one_shot_ssh(
+    argv: list[str], env: dict[str, str], *, keep_stdin: bool = False, stderr: Any = None
+) -> "subprocess.Popen[bytes]":
+    """:func:`spawn_one_shot_ssh` for a blocking caller: the same argv, env and leader.
+
+    For the attach lane's pod transport (``cloud/ssh_pod_transport.py``), whose calls
+    are synchronous. stdout is a pipe; stdin is one when *keep_stdin* is set, else the
+    null device; *stderr* is a pipe unless the caller passes a file. Raises ``OSError``
+    when no ssh client can be started.
+    """
+    return subprocess.Popen(
+        under_group_leader(argv, keep_stdin=keep_stdin),
+        stdin=subprocess.PIPE if keep_stdin else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if stderr is None else stderr,
         env=env,
         start_new_session=platform_compat.IS_POSIX,
     )

@@ -577,6 +577,18 @@ export function callsChat(paths: string[]): boolean {
 }
 
 /**
+ * Whether a listed host path names the attached-host endpoints (`/api/hosts/attached`
+ * or a path below it, plain or `=` exact), so the box can say in plain words that
+ * the app may attach a machine the owner already has and run pods there.
+ */
+export function callsHostsAttach(paths: string[]): boolean {
+  return paths.some(entry => {
+    const path = entry.startsWith('=') ? entry.slice(1) : entry
+    return path === '/api/hosts/attached' || path.startsWith('/api/hosts/attached/')
+  })
+}
+
+/**
  * Whether a listed host path has a `*` part before its last one, which the gateway
  * reads as exactly one segment of the path there (never inside an `=` exact entry),
  * so the box can say in plain words what that `*` stands for.
@@ -1143,6 +1155,9 @@ export default function TrustAppModal({
               </div>
               {callsChat(hostApi) && (
                 <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_chat')}</p>
+              )}
+              {callsHostsAttach(hostApi) && (
+                <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_hosts_attach')}</p>
               )}
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_paths')}</p>
               <ul className="flex flex-wrap gap-1">
