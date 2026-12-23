@@ -1,21 +1,30 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
-  Activity, Clock, Code2, Compass, Eye, FileText, ListChecks, Search, Sparkles, type LucideIcon,
+  Activity, CalendarDays, Clock, Code2, Compass, Eye, FileText, ListChecks, Search, Sparkles, type LucideIcon,
 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
+import { CrewMemberMark } from './CrewMemberMark'
 import ErrorNotice from './ErrorNotice'
+import { Btn } from './ui'
 import { KiroGhost } from './KiroGhost'
 import { useTheme } from '../hooks/useTheme'
 import { getThemeBranding } from '../themeBranding'
 import { api, type SuggestionItem, type SuggestionKind } from '../api/client'
 import { reportForError } from '../utils/errorReport'
 import { openMilestonesPanel, useTryTodayCount } from './milestones/useMilestones'
-import { useExplorePreview } from '../hooks/usePreviewFlag'
+import { useExplorePreview, usePreviewFlag } from '../hooks/usePreviewFlag'
+import { PREVIEW_FIRST_RUN_CARDS } from '../utils/previewFlags'
 import { PackLoaderImage } from '../pages/chat/PackLoaderImage'
 
 import { i18nT } from '../i18n/t'
 interface WelcomeViewProps {
   setInput: (v: string) => void
+  /** Sends a card's text as the user's message. With the `first_run_cards`
+   *  preview on a click calls this; off, a click fills the message box. */
+  onSend?: (text: string) => unknown
+  /** The chat this start screen belongs to. "Show more ideas" stays open for
+   *  that chat only, so another new chat starts with three cards again. */
+  chatKey?: string
   /** The chat's agent greeting (`ChatSlot.welcome_message`), shown under the
    *  heading until the chat's first row. Untrusted spec text: rendered as plain
    *  text, never markdown or HTML. */
@@ -35,6 +44,31 @@ export const SUGGESTION_KIND_STYLE: Record<SuggestionKind, { Icon: LucideIcon; t
 }
 
 export interface Suggestion { text: string; kind: SuggestionKind }
+
+/** A card as the grid draws it: `look` replaces the kind's icon and tint. */
+type Card = Suggestion & { entry?: true; look?: { Icon: LucideIcon | typeof CrewMemberMark; tile: string } }
+
+/** How many cards the `first_run_cards` preview shows before "Show more ideas". */
+const FIRST_RUN_VISIBLE = 3
+/** How long the card area stays empty for Crew's suggestions before it draws without them. */
+const FIRST_RUN_WAIT_MS = 1000
+
+/** The three first-run cards, each with its own icon and tint, and the three
+ *  "Show more ideas" adds under them. Built at render, like the fallback set. */
+function firstRunCards(): { top: Card[]; more: Card[] } {
+  return {
+    top: [
+      { text: i18nT('components.welcomeView.first_run_code'), kind: 'code' },
+      { text: i18nT('components.welcomeView.first_run_schedule'), kind: 'schedule', look: { Icon: CalendarDays, tile: 'bg-warn-subtle text-warn-text' } },
+      { text: i18nT('components.welcomeView.first_run_bot'), kind: 'general', look: { Icon: CrewMemberMark, tile: 'bg-info-subtle text-info-text' } },
+    ],
+    more: [
+      { text: i18nT('components.welcomeView.suggestion_write_design_doc'), kind: 'write' },
+      { text: i18nT('components.welcomeView.more_idea_compare_tools'), kind: 'research' },
+      { text: i18nT('components.welcomeView.more_idea_summarize_document'), kind: 'general' },
+    ],
+  }
+}
 
 /** Coerce an untrusted suggestion `text` to a string. The server payload is
  *  LLM-generated, so `text` can arrive as a nested `{ text, kind }` object (or
@@ -79,7 +113,30 @@ export function welcomeGreetings(): string[] {
   return [...new Set(keys)].map(k => i18nT(k))
 }
 
-function SuggestedCards({ setInput, tryTodayCount = 0 }: { setInput: (v: string) => void; tryTodayCount?: number }) {
+function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '' }: Pick<WelcomeViewProps, 'setInput' | 'onSend' | 'chatKey'> & { tryTodayCount?: number }) {
+  // The `first_run_cards` preview: three cards and "Show more ideas". Off, every
+  // line below draws the grid as before.
+  const threeCards = usePreviewFlag(PREVIEW_FIRST_RUN_CARDS)
+  // The chats "Show more ideas" was pressed in: each keeps its own ideas open.
+  const [moreOpenIn, setMoreOpenIn] = useState<readonly string[]>([])
+  const moreOpen = moreOpenIn.includes(chatKey)
+  // The button leaves once pressed, so focus moves to the first card it added:
+  // at the press only, never on the way back to a chat that has it open.
+  const firstMoreRef = useRef<HTMLButtonElement>(null)
+  const morePressed = useRef(false)
+  useEffect(() => {
+    if (moreOpen && morePressed.current) firstMoreRef.current?.focus()
+    morePressed.current = false
+  }, [moreOpen])
+  // A card's send in flight: a second click of a double click sends nothing.
+  const sending = useRef(false)
+  // The chat whose cards have waited their second for Crew's suggestions.
+  const [waitedFor, setWaitedFor] = useState<string | null>(null)
+  useEffect(() => {
+    if (!threeCards) return
+    const timer = setTimeout(() => setWaitedFor(chatKey), FIRST_RUN_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [threeCards, chatKey])
   const { data, isError, error } = useQuery({
     queryKey: ['suggestions'],
     queryFn: () => api.suggestions(),
@@ -101,18 +158,39 @@ function SuggestedCards({ setInput, tryTodayCount = 0 }: { setInput: (v: string)
   // Filter first, then fall back: a payload whose every item is malformed would
   // otherwise leave the grid blank while a curated set exists for exactly that.
   const served = (data?.suggestions ?? []).map(normalizeSuggestion).filter(s => s.text !== '')
-  const all = served.length ? served : fallbackSuggestions
-  // Only the LAST card gives way to the Try today entry; the personal
-  // suggestions before it stay exactly as they are.
-  const cards: Array<Suggestion & { entry?: true }> = tryTodayCount > 0
-    ? [...all.slice(0, -1), { text: i18nT('milestones.try_today_entry', { count: tryTodayCount }), kind: 'general', entry: true }]
-    : all
+  // Preview on: Crew's first three suggestions with the rest behind the button.
+  // The first-run cards fill what Crew did not serve (all three when it served
+  // none), and their three more ideas sit behind the button then.
+  const firstRun = firstRunCards()
+  const top: Card[] = threeCards ? [...served, ...firstRun.top].slice(0, FIRST_RUN_VISIBLE) : served.length ? served : fallbackSuggestions
+  const fresh = {
+    key: chatKey,
+    // Only the LAST visible card gives way to the Try today entry; the personal
+    // suggestions before it stay exactly as they are.
+    top: tryTodayCount > 0
+      ? [...top.slice(0, -1), { text: i18nT('milestones.try_today_entry', { count: tryTodayCount }), kind: 'general', entry: true } as Card]
+      : top,
+    more: served.length > FIRST_RUN_VISIBLE ? served.slice(FIRST_RUN_VISIBLE) : firstRun.more,
+  }
+  // A click sends at once, so the cards a chat drew stay until the next new
+  // chat: a later answer, the 10-minute reread or a Try today entry that turns
+  // up late never swaps one under the pointer. They are drawn once the
+  // suggestions answer, or after the wait.
+  const [held, setHeld] = useState<typeof fresh | null>(null)
+  if (threeCards && held?.key !== chatKey && (data !== undefined || isError || waitedFor === chatKey)) setHeld(fresh)
+  const drawn = threeCards && held?.key === chatKey ? held : fresh
+  // Until then the card area is empty; the hidden cards only keep its height.
+  const waiting = threeCards && drawn !== held
+  const shown: Card[] = drawn.top
+  const more: Card[] = threeCards ? drawn.more : []
+  // Preview on, a card's cell grows with its full text where the grid's cell has a fixed height.
+  const cell: { className?: string } = threeCards ? { className: 'relative flex [@media(min-width:640px)_and_(min-height:600px)]:min-h-[108px] hover:z-10 focus-within:z-10' } : {}
 
   return (
     // Short wide windows (under 600px tall, 640px+ wide) show the compact one-line
     // rows in three columns; at 620px those rows kept ~15 characters of label, so
     // the grid widens to the content column there and the labels keep ~30.
-    <div className="w-full max-w-[620px] [@media(min-width:640px)_and_(max-height:599px)]:max-w-[900px] mx-auto">
+    <div aria-hidden={waiting || undefined} className={`relative w-full max-w-[620px] [@media(min-width:640px)_and_(max-height:599px)]:max-w-[900px] mx-auto${waiting ? ' invisible' : ''}`}>
       {/* A failed fetch still shows the built-in cards below, but says so: the
           welcome screen holds no unsaved state, so the agent hand-off is on. The
           message is the localized line, not the transport error -- "Failed to
@@ -128,52 +206,75 @@ function SuggestedCards({ setInput, tryTodayCount = 0 }: { setInput: (v: string)
         />
       )}
       {/* Phones: a tight list of bare rows (2px apart). sm+: 12px gaps between
-          cards, compact or tall. */}
-      <div className="grid grid-cols-1 gap-0.5 sm:grid-cols-3 sm:gap-3">
-        {cards.map(({ text, kind, entry }, i) => {
+          cards, compact or tall. The cards "Show more ideas" adds are a second
+          grid taken out of the flow (it starts where it would have stood, under
+          the first), so this block keeps its height and the top cards stay put. */}
+      {[shown, ...(moreOpen ? [more] : [])].map((group, g) => <div key={g} data-testid={g ? 'more-ideas' : undefined} className={`grid grid-cols-1 gap-0.5 sm:grid-cols-3 sm:gap-3${g ? ' absolute inset-x-0 mt-0.5 sm:mt-3 pb-4' : ''}`}>
+        {group.map(({ text, kind, entry, look }, i) => {
           // The Try today entry opens Explore; it wears the Explore glyph.
-          const { Icon, tile } = entry ? { Icon: Compass, tile: 'bg-accent-subtle text-accent' } : SUGGESTION_KIND_STYLE[kind]
+          const { Icon, tile } = entry ? { Icon: Compass, tile: 'bg-accent-subtle text-accent' } : look ?? SUGGESTION_KIND_STYLE[kind]
           return (
             // Phones: a compact one-line row with no box around it, so six of them stack
             // tightly. Short wide windows (under 600px tall): the same compact row, boxed,
             // so the whole hero fits above the composer dock without scrolling. Wide AND tall: fixed-height cell with the card
             // absolute inside it, so on hover/focus it grows DOWN over the next row
             // instead of reflowing. Same media query as the layout grid below.
-            <div key={`${i}-${text}`} className="relative [@media(min-width:640px)_and_(min-height:600px)]:h-[108px] hover:z-10 focus-within:z-10">
+            <div key={`${i}-${text}`} className="relative [@media(min-width:640px)_and_(min-height:600px)]:h-[108px] hover:z-10 focus-within:z-10" {...cell}>
               {/* type=button + onMouseDown preventDefault stop the card from taking
                   keyboard focus on click. Without this the focused card is re-activated
                   by a follow-up Enter (re-firing setInput) instead of submitting via the
                   textarea, so the prompt appears to clear instead of send. */}
               <button
                 type="button"
+                ref={g && i === 0 ? firstMoreRef : undefined}
                 data-kind={entry ? undefined : kind}
                 {...(entry ? { 'data-milestones-trigger': '', 'data-testid': 'try-today-entry' } : {})}
                 onMouseDown={e => e.preventDefault()}
-                onClick={() => (entry ? openMilestonesPanel() : setInput(text))}
+                // Preview on, a card is off while disconnected: a click never replaces a draft.
+                disabled={threeCards && !entry && !onSend}
+                onClick={e => {
+                  if (entry) openMilestonesPanel()
+                  else if (!threeCards) setInput(text)
+                  // The second click of a double click sends nothing: not the card
+                  // again, and not a card "Show more ideas" put under the pointer.
+                  else if (onSend && !sending.current && e.detail < 2) {
+                    sending.current = true
+                    void Promise.resolve(onSend(text)).finally(() => { sending.current = false })
+                  }
+                }}
                 // Native tooltip for the compact row's truncated label (the hover /
                 // focus wrap below is the reveal; the tooltip names the full text
                 // for a pointer that only pauses).
                 title={text}
-                className="group relative w-full [@media(min-width:640px)_and_(min-height:600px)]:absolute [@media(min-width:640px)_and_(min-height:600px)]:top-0 [@media(min-width:640px)_and_(min-height:600px)]:inset-x-0 [@media(min-width:640px)_and_(min-height:600px)]:min-h-full flex flex-row [@media(min-width:640px)_and_(min-height:600px)]:flex-col items-center [@media(min-width:640px)_and_(min-height:600px)]:items-start gap-2.5 px-2 py-1.5 sm:gap-3 sm:px-4 sm:py-3 [@media(min-width:640px)_and_(min-height:600px)]:gap-2.5 [@media(min-width:640px)_and_(min-height:600px)]:p-3.5 rounded-lg sm:rounded-xl border border-transparent sm:border-border bg-transparent sm:bg-card text-text sm:text-card-fg text-[13px] font-medium text-left overflow-hidden cursor-pointer transition-[border-color,box-shadow,background-color] duration-200 hover:bg-bg-hover sm:hover:bg-card sm:hover:border-accent sm:hover:shadow-lg focus-visible:bg-bg-hover sm:focus-visible:bg-card sm:focus-visible:border-accent sm:focus-visible:shadow-lg"
+                className={`group relative w-full ${threeCards ? 'disabled:opacity-60 disabled:cursor-not-allowed' : '[@media(min-width:640px)_and_(min-height:600px)]:absolute [@media(min-width:640px)_and_(min-height:600px)]:top-0 [@media(min-width:640px)_and_(min-height:600px)]:inset-x-0'} [@media(min-width:640px)_and_(min-height:600px)]:min-h-full flex flex-row [@media(min-width:640px)_and_(min-height:600px)]:flex-col items-center [@media(min-width:640px)_and_(min-height:600px)]:items-start gap-2.5 px-2 py-1.5 sm:gap-3 sm:px-4 sm:py-3 [@media(min-width:640px)_and_(min-height:600px)]:gap-2.5 [@media(min-width:640px)_and_(min-height:600px)]:p-3.5 rounded-lg sm:rounded-xl border border-transparent sm:border-border bg-transparent sm:bg-card text-text sm:text-card-fg text-[13px] font-medium text-left overflow-hidden cursor-pointer transition-[border-color,box-shadow,background-color] duration-200 hover:bg-bg-hover sm:hover:bg-card sm:hover:border-accent sm:hover:shadow-lg focus-visible:bg-bg-hover sm:focus-visible:bg-card sm:focus-visible:border-accent sm:focus-visible:shadow-lg`}
               >
                 <span aria-hidden="true" className={`w-7 h-7 sm:w-8 sm:h-8 shrink-0 rounded-lg flex items-center justify-center ${tile}`}>
                   <Icon size={16} />
                 </span>
                 {/* Compact rows truncate to one line; hover or keyboard focus lets the
                     label wrap to its full text, the compact counterpart of the tall
-                    card's line-clamp release (a tap sends the text to the composer,
-                    where it is fully readable before it is sent). */}
-                <span className="min-w-0 leading-[1.35] truncate group-hover:whitespace-normal group-focus-visible:whitespace-normal [@media(min-width:640px)_and_(min-height:600px)]:whitespace-normal [@media(min-width:640px)_and_(min-height:600px)]:line-clamp-2 [@media(min-width:640px)_and_(min-height:600px)]:group-hover:line-clamp-none [@media(min-width:640px)_and_(min-height:600px)]:group-focus-visible:line-clamp-none">{text}</span>
+                    card's line-clamp release (a tap fills the composer, where it is fully
+                    readable). Preview on, a click sends, so the label always wraps in full. */}
+                <span className={threeCards ? 'min-w-0 leading-[1.35] break-words' : "min-w-0 leading-[1.35] truncate group-hover:whitespace-normal group-focus-visible:whitespace-normal [@media(min-width:640px)_and_(min-height:600px)]:whitespace-normal [@media(min-width:640px)_and_(min-height:600px)]:line-clamp-2 [@media(min-width:640px)_and_(min-height:600px)]:group-hover:line-clamp-none [@media(min-width:640px)_and_(min-height:600px)]:group-focus-visible:line-clamp-none"}>{text}</span>
               </button>
             </div>
           )
         })}
-      </div>
+      </div>)}
+      {/* Pressed, the button stays as a hidden box: its height is part of what
+          keeps the top cards where they are. */}
+      {more.length > 0 && (
+        <div className="mt-3 flex justify-center">
+          <Btn type="button" data-testid="show-more-ideas" disabled={moreOpen} aria-hidden={moreOpen || undefined} className={moreOpen ? 'invisible' : undefined} onClick={() => { morePressed.current = true; setMoreOpenIn(keys => [...keys, chatKey]) }}>
+            {i18nT('components.welcomeView.show_more_ideas')}
+          </Btn>
+        </div>
+      )}
     </div>
   )
 }
 
-export default function WelcomeView({ setInput, agentWelcome }: WelcomeViewProps) {
+export default function WelcomeView({ setInput, onSend, agentWelcome, chatKey }: WelcomeViewProps) {
   // One greeting per mount: the KEY is fixed here so a re-render never reshuffles,
   // while i18nT below still re-resolves it on a language switch.
   const [greetingKey] = useState(() => {
@@ -231,7 +332,7 @@ export default function WelcomeView({ setInput, agentWelcome }: WelcomeViewProps
         </div>
         <div aria-hidden="true" className="hidden grow min-h-8 [@media(min-width:640px)_and_(min-height:600px)]:block" />
       </div>
-      <SuggestedCards setInput={setInput} tryTodayCount={tryTodayCount} />
+      <SuggestedCards setInput={setInput} onSend={onSend} tryTodayCount={tryTodayCount} chatKey={chatKey} />
       <div aria-hidden="true" className="hidden [@media(min-width:640px)_and_(min-height:600px)]:block" />
     </div>
   )

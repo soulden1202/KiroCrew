@@ -2166,6 +2166,14 @@
       "guidable": true
     },
     {
+      "id": "developer.three-starter-cards-on-a-new-chat",
+      "label": "Three starter cards on a new chat",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
+      "hint": "A new chat shows three cards and Show more ideas in place of the grid.",
+      "guidable": true
+    },
+    {
       "id": "developer.visual-refresh",
       "label": "Visual refresh",
       "tab": "developer",

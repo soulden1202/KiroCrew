@@ -81,6 +81,9 @@ interface ChatTranscriptViewProps {
   turnDisclosure: Record<string, boolean>
   turnRowMayBeLive: (it: TurnItem) => boolean
   setInput: (next: string | ((prev: string) => string)) => void
+  /** The composer's `send`, for a start-screen card (the `first_run_cards` preview).
+   *  Absent while nothing can go out, so the cards are off. */
+  sendCard?: (text: string, slot: undefined, steer: undefined, isolated: true, sendNow: false, onUndelivered: undefined, reportConfirmed: undefined, ownFiles: readonly string[], launchOrigin: 'software', ownFirstMessage: true) => unknown
   isWelcomeState: boolean
   /** The chat runs on the conductor (crewModeSwitch): the welcome hero is the Crew Mode page. */
   crewModeOn: boolean
@@ -136,7 +139,7 @@ interface ChatTranscriptViewProps {
  */
 export default function ChatTranscriptView({
   embedded, popout, steerOnly = false, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
-  slotLoading, slotRunning, slotState, environmentStart, slotStopping, slotSwitchTarget, turnDisclosure, turnRowMayBeLive, setInput, isWelcomeState, crewModeOn, openTaskBoard, chatConfig, scrollerRef, bindScroller, handleSurveyLayoutChange,
+  slotLoading, slotRunning, slotState, environmentStart, slotStopping, slotSwitchTarget, turnDisclosure, turnRowMayBeLive, setInput, sendCard, isWelcomeState, crewModeOn, openTaskBoard, chatConfig, scrollerRef, bindScroller, handleSurveyLayoutChange,
   onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, tipTurnId, liveFoot, toggleAct, renderedDisplayItems, stableMsgKey, virtualKey, handleLoadEarlier,
   barSpinner, virt, visibleDisplayItems, chatNav, navigateToTurn, turnStepAnnouncement, announcement, renderFarmItem, renderMessage, renderTurnItem,
 }: ChatTranscriptViewProps) {
@@ -209,7 +212,10 @@ export default function ChatTranscriptView({
           {/* Not a persistent element changing form: the user's own click
               on the Crew Mode chip (which stays put) asks for a different
               page, and CrewModeWelcome fades and pops in on its own. */}
-          {crewModeOn ? <CrewModeWelcome chatKey={activeSlot ?? undefined} onOpenTaskBoard={openTaskBoard} /> : <WelcomeView setInput={setInput} agentWelcome={currentSlot?.welcome_message} />}
+          {/* A card goes out as its own text alone: an isolated send, so nothing
+              staged in the message box rides along, marked as text the person
+              did not type. */}
+          {crewModeOn ? <CrewModeWelcome chatKey={activeSlot ?? undefined} onOpenTaskBoard={openTaskBoard} /> : <WelcomeView setInput={setInput} onSend={sendCard && (text => sendCard(text, undefined, undefined, true, false, undefined, undefined, [], 'software', true))} agentWelcome={currentSlot?.welcome_message} chatKey={activeSlot ?? undefined} />}
         </motion.div>
       ) : (
       <>

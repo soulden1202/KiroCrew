@@ -339,7 +339,7 @@ export function useComposerSend({
   // `launchOrigin` is for an isolated send of text the person did not type (an
   // armed launch, a one-click follow-up Start): it goes out as context. A typed
   // send never passes it.
-  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin): Promise<boolean> => {
+  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin, ownFirstMessage = false): Promise<boolean> => {
     const ownsFailureReport = !!onUndelivered
     // Defense-in-depth: ChatInput already gates Send/Optimize buttons and
     // the keyboard Enter shortcut on `connected`, but a future caller (a
@@ -675,8 +675,9 @@ export function useComposerSend({
         // An isolated send is an app's chat launch, and a forceNew send with
         // optionText is a page's auto-send launch (Prompts
         // via ?autoSend=1&newSession=1). Neither is the person's own first
-        // message, so neither asks for their default sidebar folder.
-        const launched = isolated || (forceNew && optionText !== undefined)
+        // message, so neither asks for their default sidebar folder. A start-screen
+        // card the person clicked (`ownFirstMessage`) is, and creates as a typed one.
+        const launched = !ownFirstMessage && (isolated || (forceNew && optionText !== undefined))
         created = await dispatch(createSlot({ agent: pendingAgentRef.current || undefined, agent_kind: pendingAgentRef.current ? pendingAgentKindRef.current : undefined, model: pendingModelRef.current || undefined, mode: modeRef.current, ...(pendingProjectRef.current ? { sessionFolder: false } : launched ? {} : { defaultFolder: true }), ...(launched ? {} : { startModeDefault: true }) })).unwrap()
       } catch (e: unknown) {
         sendingRef.current = false

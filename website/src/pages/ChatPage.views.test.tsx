@@ -18,7 +18,7 @@ const seen = vi.hoisted(() => ({
   headerMenu: null as null | { onReveal?: () => void; onRename?: () => void },
   pinnedPrompt: null as null | { onToggleExpanded: () => void; onJump: () => void },
   toolGroups: [] as Array<{ onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number }>,
-  welcome: null as null | { agentWelcome?: string },
+  welcome: null as null | { agentWelcome?: string; onSend?: (text: string) => unknown },
   thinkingTurnId: undefined as string | null | undefined,
   thinkingOnChange: null as null | ((next: unknown) => void),
   footerThinkingRow: undefined as undefined | null | ((statusRow: ReactNode) => ReactNode),
@@ -79,7 +79,7 @@ vi.mock('./chat/CollapsibleToolGroup', () => ({
 vi.mock('./chat/TurnBlock', () => ({ default: () => null }))
 vi.mock('./chat/TurnNavigationMinimap', () => ({ default: () => null }))
 vi.mock('./chat/EarlierMessagesBar', () => ({ default: () => null }))
-vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string }) => { seen.welcome = p; return null } }))
+vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string; onSend?: (text: string) => unknown }) => { seen.welcome = p; return null } }))
 vi.mock('../components/SessionPulseSurveyCard', () => ({ default: () => null }))
 // The row reads the chat's rows from the store, which this file renders no
 // Provider for. The stand-in shows the props the view hands it.
@@ -478,6 +478,15 @@ describe('ChatTranscriptView', () => {
     const slot = { key: 'slot-a', messages: 0, running: false, welcome_message: 'Drop a URL and I will draft slides.' } as never
     renderView(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false, currentSlot: slot })} />)
     expect(seen.welcome?.agentWelcome).toBe('Drop a URL and I will draft slides.')
+  })
+
+  it("sends a start-screen card as its own text, isolated from the message box and marked as software's; offline it hands no send", () => {
+    const sendCard = vi.fn()
+    const { rerender } = renderView(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false, sendCard })} />)
+    seen.welcome!.onSend!('zzq card')
+    expect(sendCard.mock.calls).toEqual([['zzq card', undefined, undefined, true, false, undefined, undefined, [], 'software', true]])
+    rerender(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false })} />)
+    expect(seen.welcome!.onSend).toBeUndefined()
   })
 
   it('decides a group approval through the newest unresolved permission row, and a group with none names no row', async () => {
