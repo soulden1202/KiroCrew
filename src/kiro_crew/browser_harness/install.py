@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat, sdk_extras
-from kiro_crew.browser_harness import HARNESS_VERSION, build_deps, chromium
+from kiro_crew.browser_harness import HARNESS_VERSION, build_deps, chromium, venv_links
 from kiro_crew.platform_compat import IS_WINDOWS
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -231,6 +231,9 @@ def install_state(home: Path) -> InstallState:
     # a file after the base Python it starts is removed; ask ``pyvenv.cfg`` instead.
     if have_python and IS_WINDOWS:
         have_python = _venv_base_python_present(prefix)
+    # So does the copy a POSIX venv holds on a filesystem without symlinks.
+    elif have_python:
+        have_python = not venv_links.copied_python_base_missing(venv_dir(prefix))
     installed = have_python and version == HARNESS_VERSION
     return InstallState(
         prefix=prefix,
@@ -455,11 +458,7 @@ def _install_harness(
         notify(STAGE_CREATING_VENV, str(prefix))
         # ``--clear`` empties the venv directory, and only it: Chromium lives in
         # ``<prefix>/chromium``, beside ``<prefix>/venv``, and is not touched.
-        venv_argv = [sys.executable, *_ISOLATED, "-m", "venv", "--clear"]
-        if gateway_pip:
-            venv_argv.append("--without-pip")
-        venv_argv.append(str(venv_dir(prefix)))
-        _step(run, venv_argv, _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
+        _create_venv(prefix, run, without_pip=gateway_pip)
     notify(STAGE_INSTALLING_HARNESS, HARNESS_VERSION)
     if gateway_pip:
         pip_argv = [sys.executable, *_ISOLATED, "-m", "pip", "--python", str(python)]
@@ -468,6 +467,20 @@ def _install_harness(
     _pip_install(run, [*pip_argv, *_PIP_ARGS, str(LOCK_FILE)])
     _check_stop(stop, STAGE_INSTALLING_HARNESS)
     _write_marker(prefix)
+
+
+def _create_venv(
+    prefix: Path, run: Callable[..., subprocess.CompletedProcess[str]], *, without_pip: bool
+) -> None:
+    """Make the prefix's venv anew, also on a filesystem without symlinks."""
+    try:
+        options = venv_links.fresh_venv_args(venv_dir(prefix))
+    except OSError as exc:
+        raise InstallError(STAGE_CREATING_VENV, str(exc)) from exc
+    if without_pip:
+        options.append("--without-pip")
+    argv = [sys.executable, *_ISOLATED, "-m", "venv", *options, str(venv_dir(prefix))]
+    _step(run, argv, _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
 
 
 def _pip_install(run: Callable[..., subprocess.CompletedProcess[str]], argv: list[str]) -> None:
@@ -538,8 +551,7 @@ def _copy_runtime_harness(
     """Copy the runtime's recorded package files into a fresh, sealed venv."""
     (prefix / MARKER_FILE).unlink(missing_ok=True)
     notify(STAGE_CREATING_VENV, str(prefix))
-    venv_argv = [sys.executable, *_ISOLATED, "-m", "venv", "--clear", "--without-pip"]
-    _step(run, [*venv_argv, str(venv_dir(prefix))], _VENV_TIMEOUT_SECS, STAGE_CREATING_VENV)
+    _create_venv(prefix, run, without_pip=True)
     notify(STAGE_INSTALLING_HARNESS, HARNESS_VERSION)
     site = _venv_site_packages(prefix)
     # A replaced FIFO must not block the open before fstat can refuse it.
@@ -771,20 +783,29 @@ def venv_home_python_present(venv: Path) -> bool:
 
 
 def _drop_dangling_interpreter_links(prefix: Path) -> None:
-    """Unlink each ``python*`` entry of the venv's script directory whose target is gone."""
+    """Unlink each ``python*`` entry of the venv's script directory whose target is gone.
+
+    On POSIX a copied interpreter goes too: the repair runs only when the one it was
+    copied from is gone, and ``venv --upgrade`` would keep all but one of the copies.
+    Only the names it makes again: a package's own ``python-*`` command stays.
+    """
+    copies = () if IS_WINDOWS else ("python", "python3", f"python3.{sys.version_info[1]}")
     try:
         entries = list(venv_python(prefix).parent.iterdir())
     except OSError:
         return
     for entry in entries:
-        if entry.name.startswith("python") and entry.is_symlink() and not entry.exists():
+        if not entry.name.startswith("python"):
+            continue
+        if not entry.exists() if entry.is_symlink() else entry.name in copies:
             entry.unlink(missing_ok=True)
 
 
 def _venv_has_locked_pillow(prefix: Path) -> bool:
     """Whether the venv already holds the locked pillow, so pip has nothing to build (no spawn)."""
     venv = venv_dir(prefix)
-    site = "Lib/site-packages" if IS_WINDOWS else "lib/python*/site-packages"
+    # ``lib*``: pillow is a platform wheel, and ``lib64`` can be a directory of its own.
+    site = "Lib/site-packages" if IS_WINDOWS else "lib*/python*/site-packages"
     pattern = f"{site}/[Pp]illow-{build_deps.LOCKED_PILLOW}.dist-info"
     try:
         return any(p.is_dir() for p in venv.glob(pattern))

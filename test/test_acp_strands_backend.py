@@ -1409,6 +1409,8 @@ def test_the_python_commands_run_in_the_operators_shell(tmp_path, monkeypatch, w
         assert f'& "{python}" -m pip install' in install
     else:
         assert f' && "{python}" -m pip install' in setup
+        # Without symlinks ``venv`` finishes only where ``lib64`` is already there.
+        assert setup.startswith(f'mkdir -p "{tmp_path / ".venv"}/lib64" && python3 -m venv ')
         assert "&" not in install.replace("&&", "")
 
 
