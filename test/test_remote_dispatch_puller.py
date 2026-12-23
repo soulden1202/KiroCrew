@@ -205,7 +205,7 @@ def test_a_conductor_with_no_live_session_still_gets_its_report_filed(recorded, 
         item_id = await _remote_item(peer)
         # The conductor's session expired: no live unit, its slot's newest one stands.
         monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: "")
-        monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key: "u-newest")
+        monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key, **_kw: "u-newest")
         peer.report("done", "shipped", "2026-10-29T10:00:00+00:00", pr=7)
         await remote_puller.pull_on_patrol(_state(peer), CONDUCTOR)
         return item_id
@@ -222,7 +222,7 @@ def test_a_board_with_nowhere_to_file_makes_no_peer_call(recorded, peer, monkeyp
     async def go() -> str:
         item_id = await _remote_item(peer)
         monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: "")
-        monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key: "")
+        monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key, **_kw: "")
         peer.calls.clear()
         await remote_puller.pull_on_patrol(_state(peer), CONDUCTOR)
         return item_id
@@ -230,6 +230,32 @@ def test_a_board_with_nowhere_to_file_makes_no_peer_call(recorded, peer, monkeyp
     item_id = asyncio.run(go())
     assert peer.calls == []
     assert work_ledger.read_remote_state(CONDUCTOR, item_id).error == "crew_log_unit_unknown"
+
+
+def test_a_board_unit_that_cannot_list_strictly_files_nothing(recorded, peer, monkeypatch):
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+
+    modes: list[bool] = []
+
+    def newest(key: str, *, strict: bool = False) -> str:
+        modes.append(strict)
+        if strict:
+            raise OSError("crew log tree unreadable")
+        return "u-unconfirmed"
+
+    async def go() -> str:
+        item_id = await _remote_item(peer)
+        monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: "")
+        monkeypatch.setattr(session_ledger, "newest_work_unit", newest)
+        peer.calls.clear()
+        await remote_puller.pull_on_patrol(_state(peer), CONDUCTOR)
+        return item_id
+
+    item_id = asyncio.run(go())
+    assert modes and all(modes)
+    assert peer.calls == []
+    assert work_ledger.read_remote_state(CONDUCTOR, item_id).error == "crew_log_unreadable"
 
 
 def test_a_dirty_board_is_not_pulled(recorded, peer):

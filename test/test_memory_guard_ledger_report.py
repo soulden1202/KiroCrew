@@ -140,10 +140,33 @@ def test_a_prewarmed_conductor_unit_falls_back_to_the_boards_newest_log(
         return unit == "unit-old"  # the prewarmed live unit has no log yet
 
     monkeypatch.setattr(crew_log_emit, "on_work_recorded", record)
-    monkeypatch.setattr(session_ledger, "newest_work_unit", lambda _slot: "unit-old")
+    monkeypatch.setattr(session_ledger, "newest_work_unit", lambda _slot, **_k: "unit-old")
     assert asyncio.run(record_guard_report(SimpleNamespace(), WORKER, SUMMARY)) == item_id
     assert landed == ["unit-c", "unit-old"]
     assert wl.read_work_item(CONDUCTOR, item_id).status == "question"
+
+
+def test_a_board_unit_lookup_that_cannot_list_strictly_undoes_the_report(
+    monkeypatch: pytest.MonkeyPatch, _recorded: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """The no-wait slot map may miss the board's unit; the guard must not take its
+    answer and land only the worker's copy."""
+    from kiro_crew.crew_log.errors import CrewLogError
+    from kiro_crew.dashboard.handlers import work_ledger as guard
+    from kiro_crew.dashboard.memory_guard_report import record_guard_report
+
+    item_id = _bound_item_with_pointers()
+
+    def conductor_unit(_state: Any, _key: str, *, strict: bool = False) -> str:
+        if strict:
+            raise CrewLogError("a listed header did not read")
+        return ""
+
+    monkeypatch.setattr(guard, "_conductor_unit", conductor_unit)
+    assert asyncio.run(record_guard_report(SimpleNamespace(), WORKER, SUMMARY)) == ""
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert (item.status, item.summary) == ("blocked", "waiting on CI")
+    assert _recorded == []
 
 
 def test_an_unbound_session_gets_no_write(_recorded: list[tuple[str, dict[str, Any]]]) -> None:

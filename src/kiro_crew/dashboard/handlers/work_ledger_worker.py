@@ -416,6 +416,22 @@ async def _work_report(request: web.Request) -> web.Response:
             )
 
         async def _commit_and_record() -> web.Response:
+            from kiro_crew import session_ledger
+
+            try:
+                parent_unit = await asyncio.to_thread(
+                    _conductor_unit, state, conductor_key, strict=True
+                )
+            except FileNotFoundError:
+                parent_unit = ""
+            except Exception:
+                logger.warning(
+                    "work report could not resolve the conductor unit for %s",
+                    conductor_key,
+                    exc_info=True,
+                )
+                return _refuse_503("ledger_write_failed", "ledger write failed; try again")
+
             try:
                 result = await asyncio.to_thread(
                     _report,
@@ -477,7 +493,6 @@ async def _work_report(request: web.Request) -> web.Response:
             # the conductor's units and no worker's, so this is the copy the board is
             # rebuilt from, and the report has happened exactly when it lands. The gateway
             # is that log's one writer, as it is for a bind or a decide.
-            parent_unit = await asyncio.to_thread(_conductor_unit, state, conductor_key)
             if not parent_unit:
                 # The board has no unit of its own to record into (its conductor's logs
                 # are gone). The worker's copy is then the only record, as it always was.
@@ -493,11 +508,21 @@ async def _work_report(request: web.Request) -> web.Response:
                 if not landed:
                     # The live unit may have no log yet (a session just switched agents,
                     # before its first turn); the slot's newest unit that has one takes it.
-                    from kiro_crew import session_ledger
-
-                    fallback = await asyncio.to_thread(
-                        session_ledger.newest_work_unit, conductor_key
-                    )
+                    try:
+                        fallback = await asyncio.to_thread(
+                            session_ledger.newest_work_unit, conductor_key, strict=True
+                        )
+                    except FileNotFoundError:
+                        fallback = ""
+                    except Exception:
+                        logger.warning(
+                            "work report could not resolve the fallback conductor unit for %s",
+                            conductor_key,
+                            exc_info=True,
+                        )
+                        return await _refuse_unrecorded(
+                            caller, "work_report", item.item_id, conductor_key, snapshot
+                        )
                     if fallback and fallback != parent_unit:
                         parent_unit = fallback
                         landed = await asyncio.to_thread(
@@ -662,7 +687,7 @@ def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
         if unit and unit != UNKNOWN:
             return unit
     try:
-        recorded = session_ledger.work_crew_log_units(board_key)
+        recorded = session_ledger.work_crew_log_units(board_key, strict=True)
     except Exception:
         recorded = ()
     return recorded[-1] if recorded else ""

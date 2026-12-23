@@ -113,7 +113,9 @@ async def test_E5_no_live_session_at_all_falls_back_to_the_boards_newest_unit(_l
     from kiro_crew.dashboard.handlers import work_ledger_worker as wlw
 
     item_id = _new_item()
-    monkeypatch.setattr(session_ledger, "work_crew_log_units", lambda slot: ("u-old", "u-new"))
+    monkeypatch.setattr(
+        session_ledger, "work_crew_log_units", lambda slot, **_kw: ("u-old", "u-new")
+    )
     got, _why = await wlw.record_person_steer_result(
         SimpleNamespace(sessions=_Sessions({})), CONDUCTOR, item_id, "go", unit_keys=(WORKER,)
     )
@@ -126,7 +128,7 @@ async def test_E5_with_no_unit_anywhere_the_reason_is_named_not_silent(_log, mon
     from kiro_crew.dashboard.handlers import crew_workers
 
     _bound()
-    monkeypatch.setattr(session_ledger, "work_crew_log_units", lambda slot: ())
+    monkeypatch.setattr(session_ledger, "work_crew_log_units", lambda slot, **_kw: ())
     out = await crew_workers.person_steer(
         SimpleNamespace(sessions=_Sessions({})), CONDUCTOR, WORKER, "go", rows=[]
     )

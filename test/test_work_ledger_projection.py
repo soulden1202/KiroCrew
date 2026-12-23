@@ -1021,7 +1021,7 @@ async def test_a_board_copy_the_live_unit_refuses_lands_in_the_boards_newest_uni
         "on_work_recorded",
         lambda unit, data: unit != f"unit:{CONDUCTOR}" and real(unit, data),
     )
-    monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key: "u-board-older")
+    monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key, **_kw: "u-board-older")
     recorded.clear()
     status, body = await _report(WORKER, {"status": "progress", "summary": "still heard"})
     assert status == 200, body
@@ -1046,7 +1046,7 @@ async def test_a_refused_board_copy_with_no_older_board_unit_lands_in_the_worker
         "on_work_recorded",
         lambda unit, data: unit != f"unit:{CONDUCTOR}" and real(unit, data),
     )
-    monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key: "")
+    monkeypatch.setattr(session_ledger, "newest_work_unit", lambda key, **_kw: "")
     recorded.clear()
     status, body = await _report(WORKER, {"status": "progress", "summary": "still heard"})
     assert status == 200, body
@@ -1054,6 +1054,32 @@ async def test_a_refused_board_copy_with_no_older_board_unit_lands_in_the_worker
     assert "board_copy" not in recorded[0][1] and "mirror" not in recorded[0][1]
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert item is not None and item.summary == "still heard"
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_lookup_that_raises_undoes_the_committed_report(recorded, monkeypatch):
+    """The fallback runs after the commit, so any failure of its strict listing, an
+    unreadable order file included, must undo the report rather than escape it."""
+    item_id = await _board()
+    from kiro_crew import session_ledger
+
+    before = wl.read_work_item(CONDUCTOR, item_id).summary
+    real = routes.crew_log_emit.on_work_recorded
+    monkeypatch.setattr(
+        routes.crew_log_emit,
+        "on_work_recorded",
+        lambda unit, data: unit != f"unit:{CONDUCTOR}" and real(unit, data),
+    )
+
+    def newest(_key: str, **_kw: Any) -> str:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(session_ledger, "newest_work_unit", newest)
+    recorded.clear()
+    status, body = await _report(WORKER, {"status": "progress", "summary": "still heard"})
+    assert status != 200, body
+    assert status != 500, body
+    assert wl.read_work_item(CONDUCTOR, item_id).summary == before
 
 
 @pytest.mark.asyncio

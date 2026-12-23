@@ -26,7 +26,12 @@ from kiro_crew.constants import env_file_display
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.resolve import UNKNOWN, unit_for_session_key
 from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
-from kiro_crew.dashboard.handlers.work_ledger_refusals import _audit, _refuse_400, _refuse_409
+from kiro_crew.dashboard.handlers.work_ledger_refusals import (
+    _audit,
+    _refuse_400,
+    _refuse_409,
+    _refuse_503,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.work_ledger import WorkLedgerError
 
@@ -376,7 +381,14 @@ def _acting_unit(
         )
     unit = unit_for_session_key(getattr(state, "sessions", None), key)
     if (not unit or unit == UNKNOWN) and board_key:
-        unit = _conductor_unit(state, board_key)
+        try:
+            unit = _conductor_unit(state, board_key, strict=True)
+        except FileNotFoundError:
+            unit = ""
+        except Exception:
+            logger.warning("work ledger unit lookup failed for %s", board_key, exc_info=True)
+            _audit(key, operation, "error", resources=resources, error="crew_log_unreadable")
+            return None, _refuse_503("ledger_write_failed", "ledger write failed; try again")
     if not unit or unit == UNKNOWN:
         _audit(key, operation, "denied", resources=resources, error="crew_log_unit_unknown")
         return None, _refuse_409(

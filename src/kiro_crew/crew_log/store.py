@@ -217,9 +217,12 @@ from kiro_crew.crew_log.store_tail_repair import (  # noqa: F401
 )
 from kiro_crew.crew_log.store_units import (  # noqa: F401
     _HELD_LISTING,
+    _LOCAL_UNIT_CHANGE_LOCK,
+    _LOCAL_UNIT_CHANGES,
     _PROVED_ROWS,
     _RACY_WINDOW_NS,
     _SLOT_INDEX_BUILD,
+    _SLOT_INDEX_LISTED,
     _SLOT_INDEX_TRUST,
     _any_now_provable,
     _header_disproved,
@@ -228,6 +231,7 @@ from kiro_crew.crew_log.store_units import (  # noqa: F401
     _list_slot_index,
     _monotonic_ns,
     _next_trust,
+    _note_local_unit_change,
     _opening_data,
     _proved_header,
     _read_opening,

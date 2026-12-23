@@ -869,10 +869,18 @@ async def _filed_ids_hint(board: str, item_id: str) -> tuple[str, ...] | None:
 
 async def _board_unit(state: "DashboardState", board: str) -> tuple[str, str | None]:
     """``(unit, None)`` for the unit *board*'s copy of a report is filed into, else
-    ``("", code)``. No audit row: a pull is not a caller's write being refused."""
+    ``("", code)``. No audit row: a pull is not a caller's write being refused.
+
+    The unit is a write destination, so it comes from a strict listing; one that
+    cannot list files nothing and the next pull tries again."""
     if not crew_log_emit.enabled():
         return "", "crew_log_off"
-    unit = await asyncio.to_thread(_conductor_unit, state, board)
+    try:
+        unit = await asyncio.to_thread(_conductor_unit, state, board, strict=True)
+    except FileNotFoundError:
+        unit = ""
+    except Exception:  # noqa: BLE001 - recorded on the item; the next pull retries
+        return "", "crew_log_unreadable"
     return (unit, None) if unit else ("", "crew_log_unit_unknown")
 
 

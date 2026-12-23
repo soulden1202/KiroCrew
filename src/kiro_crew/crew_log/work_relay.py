@@ -313,7 +313,7 @@ def _target(board: str, origin: str) -> str:
             return ""
     from kiro_crew import session_ledger
 
-    unit = session_ledger.newest_work_unit(board)
+    unit = session_ledger.newest_work_unit(board, strict=True)
     _note_hold_key(board, unit)
     if not unit:
         # Not remembered: a later copy of the same origin may find the board's unit.

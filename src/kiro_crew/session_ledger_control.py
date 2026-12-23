@@ -800,23 +800,26 @@ def newest_work_unit(slot_key: str, *, strict: bool = False) -> str:
     return ""
 
 
-def work_crew_log_units(slot_key: str) -> tuple[str, ...]:
+def work_crew_log_units(slot_key: str, *, strict: bool = False) -> tuple[str, ...]:
     """Work-record units for *slot_key* in causal append order, oldest first.
 
     A unit absent from the bounded order tail is placed by succession, after the
     recorded units before it, so the slot's newest unit folds last
     (:func:`_succession_placed_units`). Listing failures fail closed because this runs
-    on a loop-cycle read path.
+    on a loop-cycle read path, unless *strict*, which raises for a caller choosing a
+    unit to write into.
     """
     if not slot_key:
         return ()
     try:
         from kiro_crew.crew_log.store import session_units_for_slot
 
-        units = session_units_for_slot(slot_key)
-        recorded = _recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE)
-        return _succession_placed_units(slot_key, units, recorded)
+        units = session_units_for_slot(slot_key, strict=strict)
+        recorded = _recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE, strict=strict)
+        return _succession_placed_units(slot_key, units, recorded, strict=strict)
     except Exception:
+        if strict:
+            raise
         logger.warning("work ledger: could not list this slot's crew logs", exc_info=True)
         return ()
 
@@ -880,7 +883,11 @@ def _causal_units(
 
 
 def _succession_placed_units(
-    slot_key: str, units: "tuple[str, ...]", recorded: "tuple[str, ...]"
+    slot_key: str,
+    units: "tuple[str, ...]",
+    recorded: "tuple[str, ...]",
+    *,
+    strict: bool = False,
 ) -> "tuple[str, ...]":
     """*units* (header order) reordered by the *recorded* order tail, oldest first: the
     order the core ledger, work and panel reads fold, which a slot carry is folded in.
@@ -909,7 +916,10 @@ def _succession_placed_units(
         return tuple(known)
     from kiro_crew.crew_log.projection_readers import units_in_succession
 
-    place = {unit: index for index, unit in enumerate(units_in_succession(slot_key))}
+    succession = (
+        units_in_succession(slot_key, strict=True) if strict else units_in_succession(slot_key)
+    )
+    place = {unit: index for index, unit in enumerate(succession)}
     # The recorded units of the slot's own succession, by their index in *known*; a
     # recorded unit of another spelling places nothing, as it is in no succession here.
     anchors = [(place[held], index) for index, held in enumerate(known) if held in place]

@@ -150,17 +150,28 @@ async def _land(state: Any, conductor_key: str, acting_unit: str, entry: dict[st
     The board's copy into the conductor's live unit first; a live unit with no log
     yet (an agent switch prewarmed it before its first turn) hands it to the
     board's newest unit that has one; a board with no log of its own takes the
-    worker's copy, as ``work_ledger_worker.api_work_report`` does.
+    worker's copy, as ``work_ledger_worker.api_work_report`` does. Both lookups list
+    strictly, so a failed listing raises to the caller, which undoes the commit.
     """
     from kiro_crew import session_ledger
 
-    parent_unit = await asyncio.to_thread(wlh._conductor_unit, state, conductor_key)
+    try:
+        parent_unit = await asyncio.to_thread(
+            wlh._conductor_unit, state, conductor_key, strict=True
+        )
+    except FileNotFoundError:
+        parent_unit = ""
     if not parent_unit:
         return bool(await asyncio.to_thread(crew_log_emit.on_work_recorded, acting_unit, entry))
     board_copy = {**entry, "board_copy": True}
     if await asyncio.to_thread(crew_log_emit.on_work_recorded, parent_unit, board_copy):
         return True
-    fallback = await asyncio.to_thread(session_ledger.newest_work_unit, conductor_key)
+    try:
+        fallback = await asyncio.to_thread(
+            session_ledger.newest_work_unit, conductor_key, strict=True
+        )
+    except FileNotFoundError:
+        fallback = ""
     if fallback and fallback != parent_unit:
         return bool(await asyncio.to_thread(crew_log_emit.on_work_recorded, fallback, board_copy))
     if not fallback:

@@ -109,12 +109,12 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
     # import would load the crew log's storage subsystem on a flag-off launch. Pinned by
     # ``test_a_flag_off_launch_does_not_load_the_storage_subsystem``.
     from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.crew_log import store
     from kiro_crew.crew_log.projection import (
         WORK_ITEM_LIMIT,
         read_slot_projection,
         work_slots_naming_board,
     )
-    from kiro_crew.crew_log.store import unprovable_session_units
 
     with ExitStack() as held:
         held.enter_context(conductor_lock(slot_key, create=True))
@@ -122,7 +122,7 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         for item_id in present:
             held.enter_context(item_lock(slot_key, item_id, create=True))
         crew_log_emit.flush(timeout=5.0)
-        unprovable = unprovable_session_units()
+        unprovable = store.unprovable_session_units()
         if unprovable:
             # A unit whose header cannot be proved might be this board's worker;
             # a fold without it would read as complete and erase what it held.
@@ -140,11 +140,14 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         # since is in both logs and folds once, because the fold drops an item event
         # it already holds (same event id). This is the operator's rebuild, not a read
         # path; every read and eager advance folds the board's own units alone.
-        extra_slots = list(_bound_workers(slot_key))
-        for other in work_slots_naming_board(slot_key):
-            if other not in extra_slots:
-                extra_slots.append(other)
-        folded = read_slot_projection(slot_key, WORK_FOLD_NAME, also_slots=extra_slots).value
+        # Hold one strict listing across discovery and the fold so they read the same
+        # complete store even while another reader rebuilds the slot index.
+        with store.held_listing():
+            extra_slots = list(_bound_workers(slot_key))
+            for other in work_slots_naming_board(slot_key):
+                if other not in extra_slots:
+                    extra_slots.append(other)
+            folded = read_slot_projection(slot_key, WORK_FOLD_NAME, also_slots=extra_slots).value
         header = folded.get("conductor") if isinstance(folded, dict) else None
         if not isinstance(header, dict) or not header.get("entries"):
             # No entry names this board: nothing recorded, so nothing to rebuild
