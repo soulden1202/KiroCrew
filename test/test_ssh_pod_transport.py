@@ -258,12 +258,14 @@ def test_a_proxy_failure_naming_no_program_keeps_the_plain_sentence() -> None:
 def test_the_preflight_names_the_missing_proxy_helper(fake, monkeypatch) -> None:
     from types import SimpleNamespace
 
+    from kiro_crew.apps import host_pods_key as hpk
     from kiro_crew.apps import hosts_attach as ha
     from kiro_crew.cloud import attach_engine as ae
 
     monkeypatch.setenv("FAKE_SSH_FAIL", "zsh:1: command not found: proxy-helper")
+    monkeypatch.setattr(hpk, "recipient_matches", lambda job: True)
     job = SimpleNamespace(profile=DEST, attach={}, provider_id=ae.ATTACH_PROVISIONER_ID)
-    seen = asyncio.run(asyncio.wait_for(ha.preflight(job), default_timeout()))
+    seen = asyncio.run(asyncio.wait_for(ha.probe(job), default_timeout()))
     assert seen["code"] == st.PROXY_TOOL_MISSING and seen["missing_command"] == "proxy-helper"
     assert "proxy-helper" in seen["missing"][0]
 

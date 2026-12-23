@@ -50,6 +50,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     CANCELLED,
     DONE,
     FAILED,
+    LANE_NOTE,
     PENDING,
     RUNNING,
     STEP_ACTIVE,
@@ -63,6 +64,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     STEP_SKIPPED,
     TERMINAL,
     UNREADABLE_TARGET_ERROR,
+    LaneState,
     LaunchJob,
     LaunchStep,
     SigninPrompt,
@@ -171,7 +173,7 @@ def _teardown(engine: "LaunchEngine", job: "LaunchJob") -> bool:
         if job.created_nothing:
             return True
         raise RuntimeError(NO_STACK_ID_ROLLBACK)
-    kw = _stack_kw(engine.teardown, job)
+    kw = {**_stack_kw(engine.teardown, job), **_lane_kw(engine, job)}
     return bool(engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **kw))
 
 
@@ -1072,6 +1074,22 @@ def _rollback_cancelled_stack(
     logger.warning("Rollback of %s did not confirm deletion", job.tag)
 
 
+def _lane_kw(engine: "LaunchEngine", job: "LaunchJob") -> dict:
+    """What a lane kept for its own teardown (``LaneState``), for an engine that takes it."""
+    return {
+        key: job.lane_state[key]
+        for key in ("source_key", "ec2_id")
+        if job.lane_state.get(key) and _accepts_keyword(engine.teardown, key)
+    }
+
+
+def _teardown_job(engine: "LaunchEngine", job: "LaunchJob") -> bool:
+    """The owner's delete of *job*'s host, with what its lane kept for the teardown."""
+    return engine.teardown(
+        tag=job.tag, profile=job.profile, region=job.region, **_lane_kw(engine, job)
+    )
+
+
 def _engine_resource_exists(engine: "LaunchEngine", job: "LaunchJob") -> bool:
     """Whether the engine's resource for ``job.tag`` exists; ``True`` when it cannot say.
 
@@ -1233,6 +1251,8 @@ def run_launch(
         store.save(job)
         return s
 
+    if checks_tag and job.step(STEP_PROVISION).state == STEP_PENDING:
+        job.tag_unchecked = True
     job.status = RUNNING
     if not job.tag:
         job.tag = _new_tag()
@@ -1253,7 +1273,12 @@ def run_launch(
         if job.step(STEP_PREFLIGHT).state != STEP_DONE:
             s = _activate(STEP_PREFLIGHT)
             _check_signin_target_supported(engine, job)
-            engine.preflight(job.profile, job.region)
+            who = (
+                {"launched_by": job.launched_by}
+                if _accepts_keyword(engine.preflight, "launched_by")
+                else {}
+            )
+            engine.preflight(job.profile, job.region, **who)
             s.state = STEP_DONE
             store.save(job)
 
@@ -1286,6 +1311,9 @@ def run_launch(
             if _accepts_keyword(engine.provision, "on_stack_id"):
                 # Kept the moment the create returns, so every later delete names it.
                 extra["on_stack_id"] = lambda sid: _note_stack_id(job, store, sid)
+            notes = LaneState(job, functools.partial(store.save, job, durable=True))
+            if _accepts_keyword(engine.provision, "lane_state"):
+                extra["lane_state"] = notes
             try:
                 if resume is not None:
                     keep = _stack_kw(resume, job)
@@ -1295,6 +1323,7 @@ def run_launch(
                         region=job.region,
                         on_progress=show_progress,
                         **keep,
+                        **({"lane_state": notes} if _accepts_keyword(resume, "lane_state") else {}),
                     )
                 else:
                     job.instance_id = engine.provision(
@@ -1319,7 +1348,8 @@ def run_launch(
                 if cancel.is_set():
                     raise LaunchCancelled() from None
                 raise
-            s.detail = job.instance_id
+            note = str(job.lane_state.get(LANE_NOTE) or "")
+            s.detail = job.instance_id + (f"\n{note}" if note else "")
             s.state = STEP_DONE
             store.save(job)
 

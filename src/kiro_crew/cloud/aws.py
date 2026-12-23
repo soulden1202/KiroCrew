@@ -534,6 +534,35 @@ def service_error_code(stderr: str) -> str:
     return code if closed else ""
 
 
+#: The service's words for a refusal by a Deny statement, not by a missing Allow.
+_EXPLICIT_DENY_MARK = "with an explicit deny"
+#: The longest part of the service's sentence a remedy quotes.
+_DENY_QUOTE_CHARS = 120
+
+
+def is_explicit_deny(stderr: str) -> bool:
+    """True when *stderr* is a refusal by a Deny statement, which no grant lifts."""
+    return is_access_denied(stderr) and _EXPLICIT_DENY_MARK in stderr
+
+
+def grant_remedy(missing: str, stderr: str, *, see_policy: bool = True) -> str:
+    """What the owner does about the denied action *missing*, as a clause ending in "retry".
+
+    A missing Allow: grant it. A Deny statement: say so, in the service's own words, since
+    the owner may hold the grant already and adding it again changes nothing.
+    """
+    if is_explicit_deny(stderr):
+        tail = stderr[stderr.find(_EXPLICIT_DENY_MARK) :].splitlines()[0]
+        quoted = tail[:_DENY_QUOTE_CHARS].rstrip(" .")
+        return (
+            f'a Deny statement refused `{missing}` (the service: "{quoted}"); a grant does '
+            "not lift it, so find that statement in the policies of this AWS profile's "
+            "principal and retry"
+        )
+    see = " (see `kirocrew cloud iam-policy`)" if see_policy else ""
+    return f"grant `{missing}`{see} and retry"
+
+
 def map_missing_action(stderr: str) -> Optional[str]:
     """Extract the exact ``service:Action`` the user was denied, if present.
 
@@ -578,9 +607,7 @@ def checked(
         cause = err.strip()[:400]
         summary = ""
         if missing:
-            summary = (
-                f"{action} failed: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
-            )
+            summary = f"{action} failed: {grant_remedy(missing, err)}"
         elif is_access_denied(err):
             summary = (
                 f"{action} failed: add the missing permission (see `kirocrew cloud iam-policy`) "

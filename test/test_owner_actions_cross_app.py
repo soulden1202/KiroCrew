@@ -310,7 +310,7 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         seen.append(kw["facts"])
         return SimpleNamespace(id="j1")
 
-    async def preflight(job: Any) -> dict:
+    async def preflight(state: Any, job: Any) -> dict:
         return {"ok": True}
 
     async def update_facts(state: Any, job_id: str, facts: dict) -> Any:

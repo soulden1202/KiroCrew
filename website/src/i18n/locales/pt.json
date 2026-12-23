@@ -7869,7 +7869,8 @@
       "kind_secret_save": "Segredo",
       "kind_owner_action": "Ação do proprietário",
       "owner_action_notice": {
-        "attach_notice": "Um pod ali roda como {{user}} e pode ler e alterar os arquivos desse usuário."
+        "attach_notice": "Um pod ali roda como {{user}} e pode ler e alterar os arquivos desse usuário.",
+        "attach_key_notice": "Um pod ali roda como {{user}}, pode ler e alterar os arquivos desse usuário e recebe a chave de API do Kiro dos pods."
       },
       "owner_action_pod_hint": "Um pod é uma cópia do Kiro Crew que faz o trabalho deste app; {{user}} é a conta que ele usa nessa máquina.",
       "owner_action_unanswered": "Se ninguém responder a tempo, o cartão expira e nada muda.",

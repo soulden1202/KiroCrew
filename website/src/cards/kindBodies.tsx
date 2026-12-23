@@ -348,8 +348,8 @@ export function NoBody() {
 /**
  * The attach risk sentence of an `owner.action` card, in the dashboard's language. The
  * gateway names the sentence by its stable id (`facts.notice_id`, `attach_engine`'s
- * `ATTACH_NOTICE_ID`) and gives the remote user; the title keeps its English line. An id
- * this build does not know shows no sentence.
+ * `ATTACH_NOTICE_ID` / `ATTACH_KEY_NOTICE_ID`) and gives the remote user; the title keeps
+ * its English line. An id this build does not know shows no sentence.
  */
 function ownerActionNotice(facts: unknown): { text: string; hint: string } {
   const none = { text: '', hint: '' }
@@ -357,9 +357,11 @@ function ownerActionNotice(facts: unknown): { text: string; hint: string } {
   const { notice_id: id, user } = facts as { notice_id?: unknown; user?: unknown }
   if (typeof user !== 'string' || !user) return none
   const values = { user }
-  const text = id === 'attach_notice'
-    ? i18nT('components.changeCards.owner_action_notice.attach_notice', values)
-    : ''
+  const text = id === 'attach_key_notice'
+    ? i18nT('components.changeCards.owner_action_notice.attach_key_notice', values)
+    : id === 'attach_notice'
+      ? i18nT('components.changeCards.owner_action_notice.attach_notice', values)
+      : ''
   return text ? { text, hint: i18nT('components.changeCards.owner_action_pod_hint', values) } : none
 }
 

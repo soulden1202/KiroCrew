@@ -304,7 +304,19 @@ def destroy_crew(
         # what this crew is made of, and it removes the compute, the enrolment and the
         # crew's secret in one call.
         engine = hc._engine(state, lane)
-        ok = bool(engine.teardown(tag=tag, profile=profile, region=region))
+        job = next(
+            (
+                j
+                for j in jobs
+                if (j.tag, j.profile, j.region, j.provider_id) == (tag, profile, region, lane)
+            ),
+            None,
+        )
+        ok = bool(
+            lj._teardown_job(engine, job)
+            if job is not None
+            else engine.teardown(tag=tag, profile=profile, region=region)
+        )
         # The registry row still has to go, exactly as the built-in path's watcher does
         # it, and the id comes from the job rather than the caller.
         registered = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")

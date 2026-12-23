@@ -903,9 +903,14 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
     assert _run(_sdk(state).status(job.id))["pods"] == [POD]
     assert hosts.host_view(job)["pods"] == [POD]
     assert hosts.host_view(job)["pods_offered"] == {"send": True, "open": True}
-    lane, attach = _run(_sdk(state).providers())
+    lane, lightsail_lane, attach = _run(_sdk(state).providers())
     assert attach["id"] == "ssh_attach" and attach["bills"] is False
     sizes = _run(_sdk(state).limits())["sizes"]
+    assert sizes == ["light", "light-x86"]
+    ec2_shapes = {
+        "light": {"machine": "t4g.xlarge", "vcpu": 4, "memory_gb": 16},
+        "light-x86": {"machine": "t3.xlarge", "vcpu": 4, "memory_gb": 16},
+    }
     assert lane == {
         "id": "aws_ec2",
         "kind": "aws_ec2",
@@ -920,8 +925,25 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
         "removal": "delete",
         "profile": {"kind": "aws_profile"},
         "api_key_sign_in": True,
+        "billing": ["instance"],
+        "shapes": ec2_shapes,
+    }
+    # Two size keys launch one Lightsail bundle: the app is offered it once, with its shape.
+    assert lightsail_lane == {
+        **lane,
+        "id": "aws_lightsail",
+        "kind": "aws_lightsail",
+        "label": "Amazon Lightsail in your own account",
+        "short_label": "Lightsail",
+        "sizes": ["light"],
+        "default_size": "light",
+        "billing": ["instance", "run_command", "session"],
+        "shapes": {"light": {"machine": "xlarge_3_0", "vcpu": 4, "memory_gb": 16}},
+        "status_cache_secs": 600.0,
     }
     assert attach["attach"] and attach["removal"] == "detach" and attach["sizes"] == []
+    job.provider_id = "aws_lightsail"
+    assert hosts.host_view(job)["pods_offered"] == {"send": True, "open": True}
     job.provider_id = "aws_fargate"
     assert hosts.host_view(job)["pods_offered"] is False
 
