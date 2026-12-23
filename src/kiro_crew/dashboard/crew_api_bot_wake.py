@@ -60,6 +60,7 @@ waits for the owner). Add them with the app-room conversation the spec describes
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import math
 import time
@@ -90,7 +91,7 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_responses import WAKE_SECS, _settled, _stop_took_effect
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.dashboard.handlers.members import WAKE_REF_CHARS, is_wake_ref
 from kiro_crew.dashboard.openai_compat import _TurnOutcome
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
@@ -311,6 +312,24 @@ def _ref(body: object) -> str | None:
 
 def _invalid(request_id: str, message: str) -> web.Response:
     return contract_error(400, "invalid_request", message, request_id)
+
+
+def _roster_unavailable(request_id: str) -> web.Response:
+    logger.warning("Crew API wake: the Bot roster or grant record was not read")
+    return contract_error(503, "instance_unavailable", "the Bot roster is unavailable", request_id)
+
+
+def _no_such_bot(request_id: str) -> web.Response:
+    return contract_error(404, "not_found", "no such Bot", request_id)
+
+
+async def _bot_refusal(grant_id: str, bot: str, request_id: str) -> web.Response | None:
+    """The answer for a Bot *grant_id* may not wake now, else ``None``."""
+    try:
+        label = await asyncio.to_thread(_admit, grant_id, bot)
+    except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+        return _roster_unavailable(request_id)
+    return _no_such_bot(request_id) if label is None else None
 
 
 def _limited(request_id: str, limit: str, retry_after: int) -> web.Response:
@@ -677,12 +696,12 @@ async def _wake(request: web.Request) -> web.StreamResponse:
         logger.warning("Crew API wake: the caller's stream marker was not written")
         return contract_error(500, "internal_error", "the wake was not recorded", request_id)
     except _Unavailable:
-        logger.warning("Crew API wake: the Bot roster or grant record was not read")
-        return contract_error(
-            503, "instance_unavailable", "the Bot roster is unavailable", request_id
-        )
+        return _roster_unavailable(request_id)
     if label is None:
-        return contract_error(404, "not_found", "no such Bot", request_id)
+        return _no_such_bot(request_id)
+    if grant_id is not None:
+        # The Bot may be taken away while the key is looked up: a limit is then not told.
+        request[LAST_CHECK_KEY] = functools.partial(_bot_refusal, grant_id, bot, request_id)
     state = request.app["state"]
     wakes = wakes_of(state)
     caller = grant_id or OWNER_STREAM

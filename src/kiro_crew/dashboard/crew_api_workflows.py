@@ -58,7 +58,7 @@ from aiohttp import web
 from kiro_crew.apps.app_workflows import run_app
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, route_refusal_now
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -267,10 +267,19 @@ def _grant_works(grant_id: str) -> bool:
     )
 
 
-async def _ended(request: web.Request, operation: str) -> web.Response:
-    return await _refused(
-        request, operation, 401, "token_revoked", "the grant stopped working; no run started"
-    )
+async def _start_refusal(request: web.Request, grant_id: str) -> web.Response | None:
+    """The refusal a start by *grant_id* gets now, or ``None``: its grant works and the
+    start route's own row, scope and entitlement, still lets it in. A token that only ran
+    out since the request was let in refuses nothing."""
+    if not await asyncio.to_thread(_grant_works, grant_id):
+        return await _refused(
+            request,
+            START_OPERATION,
+            401,
+            "token_revoked",
+            "the grant stopped working; no run started",
+        )
+    return await route_refusal_now(request, START_KEY, expired_ok=True)
 
 
 def _fields(raw: bytes) -> dict[str, Any]:
@@ -333,8 +342,9 @@ async def _started(
     if grant_id is not None:
         # The grant may have ended while the body was read: a run started now would
         # escape the sweep that stopped its other work.
-        if not await asyncio.to_thread(_grant_works, grant_id):
-            return await _ended(request, op)
+        denied = await _start_refusal(request, grant_id)
+        if denied is not None:
+            return denied
         # Step tool policy and internal calls derive app confinement from this carrier.
         execution = replace(
             await asyncio.to_thread(capture_execution), app=LOCAL_GRANT_APP_PREFIX + grant_id
@@ -383,11 +393,12 @@ async def _started(
     handle = svc.registry.get(str(out["run_id"]))
     if handle is None:
         return await _unavailable(request, op)
-    if grant_id is not None and not await asyncio.to_thread(_grant_works, grant_id):
-        # It ended while the run started, maybe after its sweep: the run is registered
-        # now, so cancelling it here leaves nothing of the grant running.
+    denied = None if grant_id is None else await _start_refusal(request, grant_id)
+    if denied is not None:
+        # Taken away while the run started, maybe after the grant's sweep: the run is
+        # registered now, so cancelling it here leaves none the app may not start.
         await _cancel_and_settle(svc, handle)
-        return await _ended(request, op)
+        return denied
     await _audit(request, op, f"workflow_run={handle.run_id}")
     return await _answer(served(handle, with_result=False), status=202)
 

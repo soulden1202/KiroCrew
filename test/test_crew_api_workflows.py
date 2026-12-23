@@ -24,6 +24,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -33,6 +36,7 @@ from kiro_crew.dashboard import crew_api_response_cancel
 from kiro_crew.dashboard import crew_api_workflows as cw
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import route_access
+from kiro_crew.dashboard.crew_api_errors import contract_error
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, ROUTES
 from kiro_crew.dashboard.routes import crew_api
 from kiro_crew.workflows.library import (
@@ -941,6 +945,39 @@ async def test_a_grant_that_ended_while_the_run_started_has_that_run_cancelled(
     status, body = await _start(world, {"workflow": "nightly"}, credential)
     assert (status, body["error"]["code"]) == (401, "token_revoked")
     assert [h.status for h in world.svc.registry.handles()] == ["cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", ["before the start", "while it starts"])
+async def test_a_start_whose_scope_was_taken_away_meanwhile_leaves_no_run_running(
+    store, clock, world, monkeypatch, taken
+) -> None:
+    """The grant works on; only the right to start a workflow is gone."""
+    credential = _app_credential(store, clock)
+    denied = contract_error(403, "insufficient_scope", "not given", "req_1")
+
+    def take_it_away() -> None:
+        monkeypatch.setattr(crew_api_auth, "credential_refusal", AsyncMock(return_value=denied))
+
+    works = cw._grant_works
+    real = world.svc.start_definition
+
+    def works_as_it_goes(grant_id: str) -> bool:
+        if taken == "before the start":
+            take_it_away()
+        return works(grant_id)
+
+    async def starts_as_it_goes(ref, **kwargs):
+        out = await real(ref, **kwargs)
+        take_it_away()
+        return out
+
+    monkeypatch.setattr(cw, "_grant_works", works_as_it_goes)
+    monkeypatch.setattr(world.svc, "start_definition", starts_as_it_goes)
+    status, body = await _start(world, {"workflow": "nightly"}, credential)
+    assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    left = [h.status for h in world.svc.registry.handles()]
+    assert left == ([] if taken == "before the start" else ["cancelled"])
 
 
 @pytest.mark.asyncio

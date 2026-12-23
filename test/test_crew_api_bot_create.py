@@ -536,6 +536,40 @@ async def test_each_refusal_of_the_create_is_answered(store, world, code, status
     assert answer["error"].get("entitlement") == told
 
 
+async def test_a_taken_name_is_not_told_to_an_app_revoked_while_it_waited(
+    store, world, clock, monkeypatch
+) -> None:
+    """The create waits for the config lock: the App is taken away while it does, and
+    a taken name would tell it of a Bot it may not see."""
+    create = app_members_sdk.AppMembersSDK.create
+
+    async def _revoked_first(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _revoke(world, store, clock)
+        return await create(self, *args, **kwargs)
+
+    monkeypatch.setattr(app_members_sdk.AppMembersSDK, "create", _revoked_first)
+    world.refuse = "name_taken"
+    status, body = await _app_creates(store, APP_A, {"template": "t", "name": "n"})
+    assert status == 401, body
+    assert "taken" not in json.dumps(body)
+
+
+async def test_a_refusal_of_the_make_is_judged_by_the_members_grant_too(
+    store, world, monkeypatch
+) -> None:
+    """The App may make no Bots by the time the make is refused for another reason."""
+    create = app_members_sdk.AppMembersSDK.create
+
+    async def _dropped_first(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _drop(world, "members")
+        return await create(self, *args, **kwargs)
+
+    monkeypatch.setattr(app_members_sdk.AppMembersSDK, "create", _dropped_first)
+    world.refuse = "agent_uncarried"
+    status, body = await _app_creates(store, APP_A, {"template": "t", "name": "n"})
+    assert (status, body["error"]["code"]) == (403, "entitlement_required"), body
+
+
 async def test_an_unexpected_failure_of_the_create_is_a_contract_error(store, world) -> None:
     def _boom():
         raise OSError("disk")

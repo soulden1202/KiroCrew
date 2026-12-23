@@ -28,6 +28,7 @@ that went through is 409 ``name_taken``, and makes no second Bot.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Final
@@ -224,8 +225,15 @@ async def _refused_now(
         return contract_error(401, "invalid_token", "The access token is not valid.", request_id)
     if fresh.kind != KIND_INSTALLED or fresh.app != admitted.app:
         return _not_installed(request, request_id)
+    return await _app_refused_now(request, request_id, admitted.app, template)
+
+
+async def _app_refused_now(
+    request: web.Request, request_id: str, app: str, template: str
+) -> web.Response | None:
+    """:func:`_app_refusal` as an answer, or ``None``."""
     try:
-        code = await asyncio.to_thread(_app_refusal, admitted.app, template)
+        code = await asyncio.to_thread(_app_refusal, app, template)
     except Exception:  # noqa: BLE001 - what cannot be judged is not allowed
         logger.warning("Crew API: a create of a Bot could not be judged")
         code = "unjudged"
@@ -237,18 +245,24 @@ async def _refused_now(
 
 async def _make(
     request: web.Request, request_id: str, credential: LocalCredential, fields: dict[str, str]
-) -> web.Response:
+) -> web.StreamResponse:
     """Make the Bot, judge everything once more, and answer it or delete it again.
 
     One unit: the caller runs it to completion, so a cancelled handler (a gateway that
     stops) cannot leave between the write and the check that may take it back."""
     from kiro_crew.apps.app_members_sdk import AppMemberRefused, AppMembersSDK
+    from kiro_crew.dashboard.crew_api_owner import judged_answer
+    from kiro_crew.dashboard.crew_api_scopes import LAST_CHECK_KEY
 
     members = AppMembersSDK(credential.app, request.app)
     try:
         member = await members.create(fields["name"], agent=fields["template"])
     except AppMemberRefused as exc:
-        return _refusal(exc.code, request_id)
+        # It waited for the config lock, and a taken name tells of another Bot.
+        request[LAST_CHECK_KEY] = functools.partial(
+            _app_refused_now, request, request_id, credential.app, fields["template"]
+        )
+        return await judged_answer(request, ROUTE_KEY, _refusal(exc.code, request_id))
     except Exception:  # noqa: BLE001 - answered in the contract's error body
         logger.exception("Crew API: a Bot could not be made")
         return contract_error(500, "internal_error", "the Bot could not be made", request_id)
@@ -274,7 +288,7 @@ async def _make(
     return web.json_response(row, status=201)
 
 
-async def _answer(request: web.Request, request_id: str) -> web.Response:
+async def _answer(request: web.Request, request_id: str) -> web.StreamResponse:
     from kiro_crew import edition_locks
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
@@ -319,7 +333,7 @@ async def _answer(request: web.Request, request_id: str) -> web.Response:
     return await run_to_completion(_make(request, request_id, credential, fields))
 
 
-async def api_bot_create(request: web.Request) -> web.Response:
+async def api_bot_create(request: web.Request) -> web.StreamResponse:
     """Make a Bot from a template of the installed App the credential belongs to."""
     request_id = request_id_for(request)
     response = await _answer(request, request_id)

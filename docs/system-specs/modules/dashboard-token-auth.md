@@ -811,6 +811,85 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      entitlement with one bearer verification, then checks installed kind and the
      admitted App identity on that same credential before running the command.
 
+     The owner can take access away while a request is open, so `owner_route`
+     judges an app's credential again by the route's own row
+     (`crew_api_auth.route_refusal_now`; any one of the row's scopes is still
+     enough). An app route it serves is judged once its body is read, before the handler
+     can change anything (`POST /v1/files`, which reads its body part by part,
+     asks for itself). A token that ran out while the body came refuses a change there,
+     and not a route that only reads. Two changes are judged again under the lock they wait
+     for (`POST /v1/crew/schedules`, `DELETE /v1/crew/artifacts/{artifact_id}`), and a
+     change that takes an `Idempotency-Key` just before its work, once it holds the key it
+     was sent with (`crew_api_idempotency.run_once`), there by the Bot the route already asked for too,
+     so a keyed wake, turn or schedule for a Bot taken away meanwhile is not counted, not
+     started and keeps no result; one that
+     reads no body and waits for nothing is judged when it arrives.
+
+     The answer is judged once more before it leaves (`crew_api_owner.judged_answer`),
+     where a token that merely ran out meanwhile refuses nothing
+     (`GET /v1/crew/events` also judges itself, and there it still does). For a route that only
+     reads (`crew_api_auth.only_reads`: `GET`, memory recall and knowledge search) that
+     is every answer, a failure included, since a failure tells what exists. For a
+     change it is a 4xx alone: nothing was changed, so the refusal in its place hides no
+     change. A change that was made is answered as made, never as a refusal, so the app
+     does not repeat it. A change's 5xx is not judged: it is a fixed sentence with
+     nothing read in it, and the change may have been made. Three answers of a change
+     leave content out when the app may no longer read it: a turn's and a turn cancel's
+     output and the text of its error (`crew_api_turn_withdrawal`,
+     `crew_api_response_cancel`), and the output of a `gh` command, which also takes that
+     the App may still make this very call (`crew_api_github_commands`). Two answers are
+     not judged again as they leave: the kept result a retried `Idempotency-Key` gets
+     (`crew_api_idempotency`; a kept turn's scopes are asked again once, after its read)
+     and the run a workflow cancel answers with (`crew_api_workflows`).
+
+     A route that needs more than its row, a Bot, a folder, a switch or an entitlement
+     of the grant, leaves that check on the request (`crew_api_scopes.LAST_CHECK_KEY`),
+     and `judged_answer` asks it last, of every answer it judges. So a Bot's goals and reports (`crew_api_bot_goals`)
+     answer a Bot taken away meanwhile as one never given, a refused `after` and a failed
+     read included; memory recall (`crew_api_memory`) does the same with its switch; and a
+     4xx of a turn, a schedule create, a schedule run or a wake that came after the Bot
+     was admitted is the Bot's refusal when the Bot was taken away since
+     (`crew_api_turn_withdrawal.admitted`, `crew_api_schedules`, `crew_api_bot_wake`). The
+     same holds for the work folder of a turn (`crew_api_turn_withdrawal.judged_as`) and
+     of a conversation create (`crew_api_conversations._folder_refusal`), for the members
+     grant of a Bot create (`crew_api_bot_create._app_refused_now`), for a refused `gh`
+     command (`crew_api_github_commands`), and for
+     `schedules.manage` where `schedules:manage` alone reads a turn
+     (`crew_api_response_reads._refusal_of`). A `gh` call is judged again by the reads
+     that let it in (`GithubCliSDK._admit`): the App's enable, the declared and approved
+     command, the arguments, the listed hosts and the approved branch prefix. A prefix
+     that changed since leaves the ownership unverified, as no pull request is read again.
+     A write held to the App's own pull requests is judged that way, and by its credential
+     (`crew_api_auth.credential_holds`), after the gateway's own read of the pull request
+     too: it is not sent when either went during that read. Each time an update of the App in
+     flight is waited out, so it hides neither a command's output nor why it was refused.
+     An event read asks last for the scopes its stream uses (`crew_api_events._judged`).
+
+     While an update of an installed App is in flight its approval reads as empty, and
+     `judged_answer` waits it out, up to about 5 seconds (`UNSETTLED_TRIES` times
+     `UNSETTLED_PAUSE_SECS`, `crew_api_response_background`). The three lists of the grant's
+     Bots (`GET /v1/crew/bots`, `GET /v1/models`, `GET /v1/crew/capabilities`;
+     `crew_api_owner._BOT_LISTS`) are read again after the judgement, and judged again
+     when they or the grant changed, until two reads in a row are the same but for whether
+     a Bot is busy, and the grant's record is too: a pause during the second read is
+     refused. The answer, a page's cursor
+     and `has_more` included, is the list as it was when the credential was judged. A route
+     whose row asks for no scope (`GET /v1/crew/capabilities`,
+     `GET /v1/models`, `GET /v1/crew/grant`) does not wait: during the update it can state
+     the App's scopes and Bots as empty.
+
+     A live turn's stream, the `stream=true` read of a turn and the events stream judge before each of their writes.
+     `test_crew_api_open_request_scopes.py` asks what the wrapper judges, the body and the
+     answer, for every row an app can call. A route served without
+     `owner_route` judges itself.
+
+     `GET /v1/crew/bots` makes its page again without a Bot taken away while the page's
+     files were read, so the page, `has_more` included, is that of a list that never held
+     it. An `after` that is not an id of the caller's list is one and the same
+     `400 invalid_request`, whether it names a Bot taken away, one that never existed or
+     one the caller was not given; the message tells the client to read the list again
+     from the first page.
+
      This table is not `route_access.ROUTES`, which labels every gateway route with
      an action name and a stability tier and is read by no request.
 
@@ -1010,9 +1089,13 @@ Its scope-table row names no scope.
 `OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
 no app credential reaches it, and its handler asks for the machine owner, so a Shared
 Crew teammate gets `403 owner_only`.
-`GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
-calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
-verified credential, and answers a first-party session `404 not_found`.
+Three app routes are not behind `owner_route`: `POST /v1/crew/bots`,
+`POST /v1/crew/github/commands/{command_id}` and `GET /v1/crew/grant`. The last one's handler
+calls `crew_api_scopes.require_scope` with its own key, answers a first-party session
+`404 not_found`, finds the grant's work folders, judges an app's credential again, and
+then reads the grant named by that credential. Status, scopes, entitlements, Bots, limit
+and which folders are given come from this last read; an installed App's work folder, which
+goes only with its grant, comes from the earlier one.
 
 #### SSM listener: a Crew invite instead of a token
 

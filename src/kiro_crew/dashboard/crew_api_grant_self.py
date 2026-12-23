@@ -16,7 +16,9 @@ when. ``entitlements`` are those the owner gave and has not taken back.
 ``rate_limit_per_minute`` is the requests the grant may make a minute
 (``crew_api_auth.request_limit``). Local authorization knows no throttle or quota, so
 ``quota`` is left out. A grant the owner revoked is never read here: its
-token does not verify, and token auth answers that request.
+token does not verify, and token auth answers that request. One the owner revokes while
+it is read here is answered its refusal. The answer is built from the last read of the
+grant (:func:`_answer`), so one paused or narrowed meanwhile is answered as it is now.
 
 A caller ``require_scope`` refuses gets its audit row here. An app credential's own
 decision row is token auth's.
@@ -31,7 +33,11 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.dashboard import local_authorization
-from kiro_crew.dashboard.crew_api_auth import app_owner_only_routes, request_limit
+from kiro_crew.dashboard.crew_api_auth import (
+    app_owner_only_routes,
+    request_limit,
+    route_refusal_now,
+)
 from kiro_crew.dashboard.crew_api_chat_names import TITLES_FIELD
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -104,7 +110,20 @@ async def _answer(request: web.Request, request_id: str) -> web.Response:
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
         return contract_error(404, "not_found", "this credential has no grant", request_id)
+    from kiro_crew import session_mounts
+    from kiro_crew.dashboard.crew_api_conversations import workspace_roots
+
     grant_id = credential.grant_id
+    try:
+        roots = await asyncio.to_thread(workspace_roots, credential)
+    except session_mounts.WorkspaceRefused:
+        # Only its folder cannot be made or read now; the rest of the grant is answered.
+        roots = ()
+    refused = await route_refusal_now(request, ROUTE_KEY, expired_ok=True)
+    if refused is not None:
+        return refused
+    # Read last, with nothing waited for after it: a pause, or anything else the owner
+    # changed while the folders were found or the credential judged, is in the answer.
     try:
         view = await asyncio.to_thread(
             lambda: local_authorization.gateway_local_authorization().grant(grant_id)
@@ -116,23 +135,23 @@ async def _answer(request: web.Request, request_id: str) -> web.Response:
             503, "instance_unavailable", "the grant record is unavailable", request_id
         )
     if view is None:
-        # Revoked or run out between token auth's check and this read.
+        # Revoked or run out since it was judged.
         return contract_error(404, "not_found", "this credential has no grant", request_id)
-    from kiro_crew import session_mounts
-    from kiro_crew.dashboard.crew_api_conversations import workspace_roots
-
-    try:
-        roots = await asyncio.to_thread(workspace_roots, credential)
-    except session_mounts.WorkspaceRefused:
-        # The grant is read whole; only its folder cannot be made now.
-        roots = ()
+    if credential.kind == local_authorization.KIND_LOCAL:
+        # An installed App's folder is its own and is no entry of its grant.
+        roots = tuple(root for root in roots if root in view["workspace_roots"])
     return web.json_response(grant_self(view, roots))
 
 
-async def api_grant_self(request: web.Request) -> web.Response:
+async def api_grant_self(request: web.Request) -> web.StreamResponse:
     """The caller's own grant; 404 for a caller that has none."""
+    from kiro_crew.dashboard.crew_api_owner import judged_answer
+
     request_id = request_id_for(request)
-    response = await _answer(request, request_id)
+    response: web.StreamResponse = await _answer(request, request_id)
+    if response.status != 200:
+        # The grant itself was judged and then read last (``_answer``); a failure is judged here.
+        response = await judged_answer(request, ROUTE_KEY, response)
     response.headers[REQUEST_ID_HEADER] = request_id
     response.headers[VERSION_HEADER] = CREW_API_VERSION
     return response

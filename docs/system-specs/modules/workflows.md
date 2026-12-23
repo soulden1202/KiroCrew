@@ -1515,7 +1515,9 @@ saved workflow only when the owner allowed it for apps. The record then holds
 `library.apps_may_run` is true only while that is still the current revision of a
 saved Python workflow. `WorkflowService.start_definition(..., apps_only=True)`, the Crew API's start, judges it
 on the same read that supplies the source, so an edit
-between the check and the start cannot run. The run's execution context names the grant
+between the check and the start cannot run. The grant, its scope and its entitlement are
+judged again just before the start and just after it; a run whose app lost any of them
+meanwhile is cancelled, and the start is refused as the app's next one would be. The run's execution context names the grant
 as its app (`local-grant:<grant>`, read through `apps.app_workflows.run_app`); only that
 grant's app lists, reads and cancels it there. Every app run is `temporary`, regardless
 of the grant's memory setting, so it reads and writes no memory. It is never written

@@ -1733,14 +1733,17 @@ class LocalAuthorization:
             return None
         return claims
 
-    def verify(self, access_token: str) -> LocalCredential | None:
+    def verify(self, access_token: str, *, expired_ok: bool = False) -> LocalCredential | None:
         """Who an access token speaks for, or ``None``: forged, expired, or its grant is
         revoked, expired or missing. Any failure to read the record refuses. A paused
-        grant's token verifies with :attr:`LocalCredential.paused` set; the one caller,
-        ``crew_api_auth.judge_app_credential``, refuses it on every route but one."""
+        grant's token verifies with :attr:`LocalCredential.paused` set; ``crew_api_auth``
+        refuses it on every route but one. *expired_ok* is for a request let in while the
+        token was in date: its expiry alone then refuses nothing."""
         claims = self._claims(access_token)
         now = self._clock()
-        if claims is None or not isinstance(claims.get("exp"), int) or claims["exp"] <= now:
+        if claims is None or not isinstance(claims.get("exp"), int):
+            return None
+        if claims["exp"] <= now and not expired_ok:
             return None
         try:
             with _LOCK:

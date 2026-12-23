@@ -22,6 +22,9 @@ import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from test_crew_api_grant_turn import _identity
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture
@@ -36,6 +39,7 @@ from kiro_crew.dashboard import route_access
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_events import close_event_waits
+from kiro_crew.dashboard.crew_api_idempotency import STORE_KEY as KEYS_STORE
 from kiro_crew.dashboard.crew_api_scopes import ROUTES
 from kiro_crew.dashboard.routes import crew_api
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -989,6 +993,29 @@ async def test_past_the_bots_limit_the_wake_is_429_with_when_to_retry(client, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["taken", "unreadable"])
+async def test_a_limit_on_a_bot_taken_away_meanwhile_is_not_told(client, monkeypatch, how) -> None:
+    """The wake is over its limit, and by then the Bot is not in the grant."""
+
+    def _in_range(_grant_id: str, _now_is: Any) -> list[str]:
+        if how == "unreadable":
+            raise OSError("private detail")
+        return []
+
+    def _taken_then_limited(*_args: Any) -> tuple[str, int]:
+        monkeypatch.setattr(client.grants, "bots_in_range", _in_range)
+        return bot_wake.LIMIT_BOT, 60
+
+    monkeypatch.setattr(bot_wake.wakes_of(client.state), "over_limit", _taken_then_limited)
+    response, body = await _wake(client)
+    if how == "taken":
+        _error(response, body, 404, "not_found")
+    else:
+        _error(response, body, 503, "instance_unavailable")
+    assert "Retry-After" not in response.headers
+
+
+@pytest.mark.asyncio
 async def test_past_the_grants_limit_every_bot_is_429_and_another_grant_is_not(
     client, monkeypatch
 ) -> None:
@@ -1086,6 +1113,43 @@ async def test_a_retry_with_the_same_key_answers_the_first_wake_and_runs_no_seco
     await async_wait_until(lambda: not bot_wake.wakes_of(client.state).pairs)
     assert len(client.turn.entered) == 1
     assert _ends(GRANT) == [(BOT, "m1", "completed")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["taken", "unreadable"])
+async def test_a_bot_taken_away_while_the_key_is_looked_up_is_not_woken(
+    client, clocks, monkeypatch, how
+) -> None:
+    """No wake is counted, started or queued, and the key is free: given the Bot back, the
+    same request wakes it, once."""
+    keys = client.app[KEYS_STORE]
+    load, in_range = keys.load, client.grants.bots_in_range
+    wakes = bot_wake.wakes_of(client.state)
+
+    def _gone(_grant_id: str, _now_is: Any) -> list[str]:
+        if how == "unreadable":
+            raise OSError("private detail")
+        return []
+
+    def _taken_then_load(caller: str, key: str) -> Any:
+        client.grants.bots_in_range = _gone
+        return load(caller, key)
+
+    monkeypatch.setattr(keys, "load", _taken_then_load)
+    response, body = await _wake(client, headers=_keyed("k-1"))
+    if how == "taken":
+        _error(response, body, 404, "not_found")
+    else:
+        _error(response, body, 503, "instance_unavailable")
+    assert (keys.claims, wakes.pairs, client.turn.entered) == ({}, {}, [])
+
+    monkeypatch.setattr(keys, "load", load)
+    client.grants.bots_in_range = in_range
+    response, body = await _wake(client, headers=_keyed("k-1"))
+    assert response.status == 202
+    assert body["usage"]["bot_wakes_this_hour"] == 1
+    await async_wait_until(lambda: not wakes.pairs)
+    assert len(client.turn.entered) == 1
 
 
 @pytest.mark.asyncio

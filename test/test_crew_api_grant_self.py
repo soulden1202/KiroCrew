@@ -59,7 +59,13 @@ def _valid(body: Any) -> None:
 def _request(path: str = PATH, headers: dict[str, str] | None = None) -> web.Request:
     app = web.Application()
     app["state"] = SimpleNamespace(owner_id="U_HOST_OWNER")
-    return make_mocked_request("GET", path, app=app, headers=headers or {})
+    # Made directly from this machine, the only way an app credential is honoured.
+    here = Mock(
+        get_extra_info=lambda name, default=None: (
+            ("127.0.0.1", 5476) if name in ("peername", "sockname") else default
+        )
+    )
+    return make_mocked_request("GET", path, app=app, headers=headers or {}, transport=here)
 
 
 def _as_app(request: web.Request, credential: la.LocalCredential) -> web.Request:
@@ -75,6 +81,18 @@ def _credential(store: la.LocalAuthorization, tokens: dict) -> la.LocalCredentia
     found = store.verify(tokens["access_token"])
     assert found is not None
     return found
+
+
+def _asks(
+    store: la.LocalAuthorization,
+    tokens: dict,
+    path: str = PATH,
+    headers: dict[str, str] | None = None,
+) -> web.Request:
+    """The request of the app that holds *tokens*, its bearer on it: the answer is judged
+    by that credential again before it leaves."""
+    sent = {**_bearer(tokens["access_token"]), **(headers or {})}
+    return _as_app(_request(path, sent), _credential(store, tokens))
 
 
 async def _read(request: web.Request) -> tuple[int, Any]:
@@ -142,7 +160,7 @@ async def test_a_path_that_names_a_grant_is_not_this_route(store, clock) -> None
 @pytest.mark.asyncio
 async def test_an_app_reads_its_own_grant_in_the_contract_shape(store, clock) -> None:
     tokens = _grant(store, clock, scope="responses:write conversations:read")
-    status, body = await _read(_as_app(_request(), _credential(store, tokens)))
+    status, body = await _read(_asks(store, tokens))
     assert status == 200
     _valid(body)
     assert body == {
@@ -167,7 +185,7 @@ async def test_an_app_reads_its_own_grant_in_the_contract_shape(store, clock) ->
 @pytest.mark.asyncio
 async def test_the_answer_holds_only_contract_fields_and_no_secret(store, clock) -> None:
     tokens = _grant(store, clock)
-    response = await grant_self.api_grant_self(_as_app(_request(), _credential(store, tokens)))
+    response = await grant_self.api_grant_self(_asks(store, tokens))
     body = json.loads(response.body)
     assert set(body) <= SPEC_FIELDS
     # None of what the owner's view adds, and nothing of the record's own.
@@ -186,7 +204,7 @@ async def test_two_apps_each_read_only_their_own_grant(store, clock) -> None:
     first = _grant(store, clock)
     second = _grant(store, clock, client_id=OTHER, scope="artifacts:read")
     for mine, theirs, client in ((first, second, CLIENT), (second, first, OTHER)):
-        response = await grant_self.api_grant_self(_as_app(_request(), _credential(store, mine)))
+        response = await grant_self.api_grant_self(_asks(store, mine))
         body = json.loads(response.body)
         assert (response.status, body["id"], body["client_id"]) == (200, mine["grant_id"], client)
         text = response.body.decode("utf-8")
@@ -208,7 +226,7 @@ async def test_nothing_in_the_request_changes_which_grant_is_read(store, clock, 
     mine = _grant(store, clock)
     other = _grant(store, clock, client_id=OTHER)
     path, headers = steer(other["grant_id"])
-    status, body = await _read(_as_app(_request(path, headers), _credential(store, mine)))
+    status, body = await _read(_asks(store, mine, path, headers))
     assert (status, body["id"], body["client_id"]) == (200, mine["grant_id"], CLIENT)
 
 
@@ -264,7 +282,7 @@ async def test_an_answer_that_is_not_a_refusal_writes_no_row_of_its_own(
     tokens = _grant(store, clock)
     trail = Mock(spec=["log_api_access"])
     monkeypatch.setattr(grant_self, "sel", lambda: trail)
-    status, _ = await _read(_as_app(_request(), _credential(store, tokens)))
+    status, _ = await _read(_asks(store, tokens))
     assert status == 200
     request = _request()
     request["user"], request["app"], request["is_dashboard_user"] = "U_HOST_OWNER", "", True
@@ -274,13 +292,81 @@ async def test_an_answer_that_is_not_a_refusal_writes_no_row_of_its_own(
 
 
 @pytest.mark.asyncio
-async def test_a_grant_revoked_after_token_auth_passed_is_404(store, clock) -> None:
+async def test_a_grant_revoked_after_token_auth_passed_is_told_so(store, clock) -> None:
+    """The answer the app's next request gets."""
     tokens = _grant(store, clock)
-    credential = _credential(store, tokens)
+    request = _asks(store, tokens)
     assert store.revoke_grant(tokens["grant_id"], caller="U_HOST_OWNER") is True
-    status, body = await _read(_as_app(_request(), credential))
-    assert (status, body["error"]["code"]) == (404, "not_found")
+    status, body = await _read(request)
+    assert (status, body["error"]["code"]) == (401, "token_revoked")
     assert CLIENT not in json.dumps(body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["revoked", "paused", "limited"])
+@pytest.mark.parametrize("when", ["its folders are found", "it is judged", "it is read"])
+async def test_the_grant_answered_is_the_one_read_after_all_else(
+    store, clock, monkeypatch, change, when
+) -> None:
+    """Whatever the owner changes while the request is open is in the answer: it is built
+    from the last read, with nothing waited for after it."""
+    from kiro_crew.dashboard import crew_api_conversations as conversations
+
+    tokens = _grant(store, clock)
+    request = _asks(store, tokens)
+    owner, name = {
+        "its folders are found": (conversations, "workspace_roots"),
+        "it is judged": (store, "verify"),
+        "it is read": (store, "grant"),
+    }[when]
+    asked, waiting = getattr(owner, name), [True]
+
+    def _changed(*args: Any, **kwargs: Any) -> Any:
+        if waiting:
+            waiting.clear()
+            if change == "revoked":
+                assert store.revoke_grant(tokens["grant_id"], caller="U_HOST_OWNER") is True
+            else:
+                limit = 5 if change == "limited" else None
+                assert store.update(
+                    tokens["grant_id"],
+                    pause=change == "paused",
+                    bots=None,
+                    rate_limit=limit,
+                    caller="U_HOST_OWNER",
+                )
+        return asked(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, _changed)
+    status, body = await _read(request)
+    assert waiting == []
+    if change == "revoked":
+        assert (status, body["error"]["code"]) == (401, "token_revoked")
+        return
+    # The one route a paused grant still reads.
+    assert (status, body["id"]) == (200, tokens["grant_id"])
+    _valid(body)
+    if change == "paused":
+        assert (body["status"], body["pause"]["by"]) == ("paused", "user")
+    else:
+        assert (body["status"], body["rate_limit_per_minute"]) == ("active", 5)
+
+
+@pytest.mark.asyncio
+async def test_a_folder_taken_away_after_the_folders_were_found_is_left_out(
+    store, clock, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import crew_api_conversations as conversations
+
+    tokens = _grant(store, clock)
+    request = _asks(store, tokens)
+    grant = store.grant
+    monkeypatch.setattr(conversations, "workspace_roots", lambda _credential: ("/kept", "/gone"))
+    monkeypatch.setattr(
+        store, "grant", lambda grant_id: {**grant(grant_id), "workspace_roots": ["/kept"]}
+    )
+    status, body = await _read(request)
+    assert (status, body["workspace_roots"]) == (200, ["/kept"])
 
 
 @pytest.mark.asyncio
@@ -288,10 +374,10 @@ async def test_a_record_that_cannot_be_read_is_503_and_says_nothing_of_it(
     store, clock, caplog
 ) -> None:
     tokens = _grant(store, clock)
-    credential = _credential(store, tokens)
+    request = _asks(store, tokens)
     store.grants = Mock(side_effect=OSError("private disk detail"))
     with caplog.at_level("WARNING", logger=grant_self.logger.name):
-        status, body = await _read(_as_app(_request(), credential))
+        status, body = await _read(request)
     assert (status, body["error"]["code"]) == (503, "instance_unavailable")
     assert "private disk detail" not in json.dumps(body) + caplog.text
     assert tokens["grant_id"] in caplog.text
