@@ -1567,6 +1567,145 @@ impl ::std::str::FromStr for ChatListObject {
         }
     }
 }
+#[doc = "What became of a message sent to a chat. Amendment, 2026-12-23, proposed."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatMessage {
+    #[doc = "The chat the message was sent to."]
+    pub chat: ::std::string::String,
+    #[doc = "The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in metadata.message_ids of its response.created event."]
+    pub id: ::std::string::String,
+    pub object: ChatMessageObject,
+    #[doc = "The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub response_id: ::std::option::Option<::std::string::String>,
+    #[doc = "An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn, and an approval that turn was waiting on is declined. queued: it waits for the running turn to end. accepted: it was taken and no turn is known for it."]
+    pub status: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatMessageObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatMessageObject {
+    #[serde(rename = "chat.message")]
+    ChatMessage,
+}
+impl ::std::convert::TryFrom<&str> for ChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatMessageObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatMessage => f.write_str("chat.message"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatMessageObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.message" => Ok(Self::ChatMessage),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The message to send. Amendment, 2026-12-23, proposed."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessageRequest {
+    #[doc = "The message, as typed in the dashboard. Not only white space."]
+    pub text: ChatMessageRequestText,
+}
+#[doc = "The message, as typed in the dashboard. Not only white space."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ChatMessageRequestText(::std::string::String);
+impl ::std::ops::Deref for ChatMessageRequestText {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ChatMessageRequestText> for ::std::string::String {
+    fn from(value: ChatMessageRequestText) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ChatMessageRequestText {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatMessageRequestText {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ChatMessageRequestText {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ChatMessageRequestText {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ChatMessageRequestText {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed)."]
 #[derive(
     :: serde :: Deserialize,
@@ -1583,7 +1722,7 @@ pub struct ChatSummary {
     #[doc = "The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid."]
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub created_at: ::std::option::Option<Timestamp>,
-    #[doc = "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it."]
+    #[doc = "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it."]
     pub id: ::std::string::String,
     #[doc = "The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances."]
     pub instance: ::std::string::String,

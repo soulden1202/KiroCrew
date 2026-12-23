@@ -281,6 +281,24 @@ def test_a_request_model_goes_out_under_the_spec_field_names() -> None:
         assert json.loads(request.content)["text"]["format"]["schema"] == {"type": "object"}
 
 
+def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
+    seen: list[httpx.Request] = []
+    ids = {"id": "msg_" + "0" * 32, "chat": "chat_" + "0" * 32}
+    answer = {**ids, "object": "chat.message", "status": "queued", "response_id": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(202, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    message = api.create_chat_message(crew, "chat_1", {"text": "hello"}, idempotency_key="key-1")
+    assert (message.status, message.response_id) == ("queued", None)
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/messages")
+    assert request.headers["idempotency-key"] == "key-1"
+    assert json.loads(request.content) == {"text": "hello"}
+
+
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
     seen: list[httpx.Request] = []
     stored = {

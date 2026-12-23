@@ -52,7 +52,8 @@ its ``/versions`` keep that rule (``crew_api_artifact_changes``), and so do its
 dashboard chats as metadata to the machine owner and to an app credential whose grant
 holds the chat list scope (``crew_api_chats``), and
 ``/v1/crew/chats/{chat_id}/items`` reads one listed chat's finished turns to the machine
-owner alone (``crew_api_chat_items``). ``/v1/crew/knowledge/search`` searches the
+owner alone (``crew_api_chat_items``); ``/v1/crew/chats/{chat_id}/messages`` sends one of
+them a message for the machine owner alone (``crew_api_chat_send``). ``/v1/crew/knowledge/search`` searches the
 user's knowledge library for the machine owner and for an app credential that holds
 ``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
 puts a note in the user's bell for the machine owner and for an app credential that holds
@@ -111,7 +112,9 @@ from kiro_crew.dashboard.crew_api_bots import api_bots
 from kiro_crew.dashboard.crew_api_chat_events import open_chat_event_streams
 from kiro_crew.dashboard.crew_api_chat_items import api_chat_items
 from kiro_crew.dashboard.crew_api_chat_names import ITEMS_PATH as CHAT_ITEMS_PATH
+from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH as CHAT_MESSAGES_PATH
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
+from kiro_crew.dashboard.crew_api_chat_send import api_chat_message_send
 from kiro_crew.dashboard.crew_api_chat_stream_route import PATH as CHAT_STREAM_PATH
 from kiro_crew.dashboard.crew_api_chat_stream_route import api_chat_stream
 from kiro_crew.dashboard.crew_api_chat_turn_events import open_chat_turn_streams
@@ -350,6 +353,7 @@ def register(app: web.Application) -> None:
     app.router.add_get(CHATS_PATH, api_chats)
     app.router.add_get(CHAT_ITEMS_PATH, api_chat_items)
     app.router.add_get(CHAT_STREAM_PATH, api_chat_stream)
+    app.router.add_post(CHAT_MESSAGES_PATH, api_chat_message_send)
     # Bot messaging for the Bot page, owner only: a light table whose handlers
     # import crew_api_bot_messaging only once the preview is on.
     crew_api_bot_messaging_routes.register(app)

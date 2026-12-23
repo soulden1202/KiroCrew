@@ -611,13 +611,33 @@ The filtered list, newest first by default. first_id and last_id name the first 
 | `has_more` | boolean | yes |  |
 | `instances` | array of [ChatInstance](schemas.md#chatinstance) | yes |  |
 
+## ChatMessage
+
+What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in metadata.message_ids of its response.created event. |
+| `object` | `chat.message` | yes |  |
+| `chat` | string | yes | The chat the message was sent to. |
+| `status` | string | yes | An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn, and an approval that turn was waiting on is declined. queued: it waits for the running turn to end. accepted: it was taken and no turn is known for it. |
+| `response_id` | string or null | yes | The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known. |
+
+## ChatMessageRequest
+
+The message to send. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+
 ## ChatSummary
 
 One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
 | `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |

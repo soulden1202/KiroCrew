@@ -654,6 +654,32 @@ async fn create_response_sends_the_whole_request_as_json_without_stream() {
 }
 
 #[tokio::test]
+async fn create_chat_message_sends_the_text_and_the_key_and_reads_the_202() {
+    let answer = serde_json::json!({"id": "msg_1", "object": "chat.message", "chat": "chat_1", "status": "queued", "response_id": null});
+    let fake = fake(vec![json("202 Accepted", answer)]).await;
+    let request: types::ChatMessageRequest =
+        serde_json::from_value(serde_json::json!({"text": "hello"})).unwrap();
+    let params = api::CreateChatMessageParams {
+        idempotency_key: Some("key-1".to_owned()),
+        ..Default::default()
+    };
+    let message = api::create_chat_message(&fake.crew(), "chat_1", &request, &params)
+        .await
+        .unwrap();
+    assert_eq!(
+        (message.status.as_str(), message.response_id),
+        ("queued", None)
+    );
+    let seen = &fake.seen()[0];
+    assert_eq!(
+        (seen.method.as_str(), seen.target.as_str()),
+        ("POST", "/v1/crew/chats/chat_1/messages")
+    );
+    assert_eq!(seen.header("idempotency-key"), Some("key-1"));
+    assert_eq!(seen.body, r#"{"text":"hello"}"#);
+}
+
+#[tokio::test]
 async fn a_dot_path_parameter_is_refused_before_sending() {
     let fake = fake(vec![]).await;
     for id in ["", ".", ".."] {

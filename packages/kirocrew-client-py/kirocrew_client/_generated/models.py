@@ -222,6 +222,44 @@ class ChatInstance(BaseModel):
     """
 
 
+class ChatMessage(BaseModel):
+    """
+    What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat the message was sent to.
+    """
+    id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
+    """
+    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in metadata.message_ids of its response.created event.
+    """
+    object: Literal["chat.message"]
+    response_id: str | None
+    """
+    The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known.
+    """
+    status: Annotated[str, Field(examples=["started", "steered", "queued", "accepted"])]
+    """
+    An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn, and an approval that turn was waiting on is declined. queued: it waits for the running turn to end. accepted: it was taken and no turn is known for it.
+    """
+
+
+class ChatMessageRequest(BaseModel):
+    """
+    The message to send. Amendment, 2026-12-23, proposed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    text: Annotated[str, Field(min_length=1)]
+    """
+    The message, as typed in the dashboard. Not only white space.
+    """
+
+
 class Author(BaseModel):
     kind: str | None = None
     """
@@ -1703,7 +1741,7 @@ class ChatSummary(BaseModel):
     """
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.
     """
     instance: str
     """
@@ -1830,10 +1868,12 @@ class Error1(BaseModel):
                 "method_not_supported",
                 "response_in_progress",
                 "chat_busy",
+                "chat_read_only",
                 "approval_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
                 "payload_too_large",
+                "unsupported_media_type",
                 "capability_unavailable",
                 "entitlement_not_requested",
                 "entitlement_not_held",

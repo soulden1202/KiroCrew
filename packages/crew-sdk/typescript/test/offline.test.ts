@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { createCrew, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import { createChatMessage, createCrew, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
 const spec = JSON.parse(
@@ -47,6 +47,26 @@ test('a call sends the credential, the version and the escaped path', async () =
   assert.equal(new URL(request.url).pathname, '/v1/conversations/conv%2F1');
   assert.equal(request.headers.get('authorization'), 'Bearer tok-1');
   assert.equal(request.headers.get('crew-api-version'), '1.0');
+});
+
+test('createChatMessage sends the text and the key and reads the 202', async () => {
+  const sent = { id: 'msg_1', object: 'chat.message', chat: 'chat_1', status: 'queued', response_id: null };
+  const { seen, fetch } = fake(() => json(202, sent));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const message = unwrap(
+    await createChatMessage({
+      client: crew.client,
+      path: { chat_id: 'chat_1' },
+      headers: { 'Idempotency-Key': 'key-1' },
+      body: { text: 'hello' },
+    }),
+  );
+  assert.deepEqual([message.status, message.response_id], ['queued', null]);
+  const request = seen[0]!;
+  assert.equal(request.method, 'POST');
+  assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/messages');
+  assert.equal(request.headers.get('idempotency-key'), 'key-1');
+  assert.deepEqual(await request.json(), { text: 'hello' });
 });
 
 test('a refusal is typed, and unwrap throws it', async () => {

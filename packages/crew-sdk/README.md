@@ -123,6 +123,13 @@ in TypeScript, `stream_events(crew, chat=chat_id, since=seq)` in Python, and
 server cannot continue from raises `CrewApiError` with status `410` and code
 `resync_required`. All three refuse `conversation` and `chat` together before sending.
 
+To send a dashboard chat a message, the machine owner uses `createChatMessage`
+(`create_chat_message` in Python and Rust) with `{ text }`, then follows the turn its
+`response_id` names. Give each message its own `Idempotency-Key`, so that a retry within 24
+hours does not send it twice. When a retry answers `404 idempotency_result_gone`, the message
+can still wait in the chat, where the chat's items do not show it: within the 24 hours retry
+with the same key, not with a new one. After them the same key sends the message again.
+
 ## Names
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
