@@ -21,7 +21,8 @@ import pytest
 from redaction_structured_cases import github_classic
 from skills_helpers import _settled
 
-from kiro_crew import skill_trust
+from conftest import make_dir_link
+from kiro_crew import platform_compat, skill_trust
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import paths
 from kiro_crew.config.loader import KiroCrewConfig
@@ -422,6 +423,240 @@ class TestVisibleRows:
         assert (
             loader._owning_app("four", moved / "other" / "skills" / "four" / "SKILL.md") == "other"
         )
+
+
+class TestScopedListMemo:
+    """A mapped turn resolves each catalog path once per catalog list, not once per turn.
+
+    App skills are linked into the skills tree from the data home's apps root, the
+    one place outside it a catalog link may point, so every target lives there.
+    """
+
+    def _loader(self, tmp_path, monkeypatch, opened):
+        from kiro_crew.apps import manager
+        from kiro_crew.skills import SkillsLoader
+
+        apps = manager.apps_dir()
+        root = tmp_path / "skills"
+        for key in ("plain-one", "plain-two"):
+            _skill(root, key)
+        for app, key in (
+            ("tool", "app-owned"),
+            ("tool", "linked"),
+            ("alpha", "linked"),
+            ("beta", "linked"),
+        ):
+            _skill(apps / app / "skills", key)
+            skill_file = apps / app / "skills" / key / "SKILL.md"
+            skill_file.write_text(skill_file.read_text(encoding="utf-8") + f"{app} body\n")
+        make_dir_link(root / "app-owned", apps / "tool" / "skills" / "app-owned")
+        make_dir_link(root / "linked", apps / "alpha" / "skills" / "linked")
+        loader = _settled(opened(SkillsLoader(skills_path=root, install_builtins=False)))
+        monkeypatch.setattr(loader, "_get_disabled_app_names", lambda: frozenset({"tool"}))
+        return loader, root, apps
+
+    @staticmethod
+    def _keys(loader, only):
+        return sorted(entry.key for entry in loader._scoped_entries(None, only))
+
+    @staticmethod
+    def _relink(link: Path, target: Path) -> None:
+        if platform_compat.IS_WINDOWS:
+            os.rmdir(link)
+        else:
+            link.unlink()
+        make_dir_link(link, target)
+
+    @staticmethod
+    def _rebuild(loader):
+        loader._invalidate_iter_cache()
+        _settled(loader)
+
+    def test_a_repeated_turn_resolves_no_catalog_path(self, tmp_path, monkeypatch, opened):
+        loader, root, apps = self._loader(tmp_path, monkeypatch, opened)
+        only = [str(apps / "alpha" / "*" / "*" / "SKILL.md")]
+        assert "linked" in self._keys(loader, only)
+        seen: list[str] = []
+        real_realpath, real_resolve = os.path.realpath, Path.resolve
+
+        def realpath(path, *args, **kwargs):
+            seen.append(os.fspath(path))
+            return real_realpath(path, *args, **kwargs)
+
+        def resolve(self, *args, **kwargs):
+            seen.append(str(self))
+            return real_resolve(self, *args, **kwargs)
+
+        monkeypatch.setattr(os.path, "realpath", realpath)
+        monkeypatch.setattr(Path, "resolve", resolve)
+        for _ in range(3):
+            assert "linked" in self._keys(loader, only)
+        selected = str(root / "linked" / "SKILL.md")
+        catalog_resolves = [path for path in seen if path.startswith(str(root) + os.sep)]
+        assert (
+            catalog_resolves.count(selected) == 9
+        ), "the selected row resolves three times per turn"
+        assert set(catalog_resolves) == {selected}, "an unselected catalog row was resolved"
+
+    def test_a_mapped_body_rechecks_a_retargeted_link(self, tmp_path, monkeypatch, opened):
+        from kiro_crew.context_assembly.turn_message_skills import _mapped_trigger_keys
+
+        loader, root, apps = self._loader(tmp_path, monkeypatch, opened)
+        via_alpha = [str(apps / "alpha" / "*" / "*" / "SKILL.md")]
+        assert "linked" in self._keys(loader, via_alpha)
+        assert _mapped_trigger_keys(loader, None, via_alpha) == {"linked"}
+        assert "alpha body" in (loader.read_scoped_skill("linked", only=via_alpha) or "")
+
+        self._relink(root / "linked", apps / "beta" / "skills" / "linked")
+
+        assert "linked" not in self._keys(loader, via_alpha)
+        assert _mapped_trigger_keys(loader, None, via_alpha) == set()
+        assert loader.read_scoped_skill("linked", only=via_alpha) is None
+
+    def test_a_mapped_body_rechecks_the_app_gate(self, tmp_path, monkeypatch, opened):
+        from kiro_crew.context_assembly.turn_message_skills import _mapped_trigger_keys
+
+        loader, root, apps = self._loader(tmp_path, monkeypatch, opened)
+        every = [str(root / "*" / "SKILL.md")]
+        assert "linked" in self._keys(loader, every)
+        assert "linked" in _mapped_trigger_keys(loader, None, every)
+        assert "alpha body" in (loader.read_scoped_skill("linked", only=every) or "")
+
+        self._relink(root / "linked", apps / "tool" / "skills" / "linked")
+
+        assert "linked" not in self._keys(loader, every)
+        assert "linked" not in _mapped_trigger_keys(loader, None, every)
+        assert loader.read_scoped_skill("linked", only=every) is None
+
+    def test_a_retargeted_pinned_skill_does_not_fail_the_turn(self, tmp_path, monkeypatch, opened):
+        loader, root, apps = self._loader(tmp_path, monkeypatch, opened)
+        for app in ("alpha", "beta"):
+            path = apps / app / "skills" / "linked" / "SKILL.md"
+            body = path.read_text(encoding="utf-8")
+            path.write_text(body.replace("description: d\n", "description: d\nalways: true\n"))
+        self._rebuild(loader)
+        via_alpha = [str(apps / "alpha" / "*" / "*" / "SKILL.md")]
+        assert "linked" in self._keys(loader, via_alpha)
+
+        self._relink(root / "linked", apps / "beta" / "skills" / "linked")
+
+        context = loader.get_context(budget=1000, only=via_alpha)
+        assert "### Skill: linked\n" not in context
+
+    def test_a_stale_copy_falls_through_to_the_next_live_copy(self, tmp_path, monkeypatch, opened):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.skills import SkillsLoader
+
+        _loader, _root, apps = self._loader(tmp_path, monkeypatch, opened)
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        first.mkdir()
+        second.mkdir()
+        fallback = apps / "alpha" / "other"
+        _skill(fallback, "linked")
+        make_dir_link(first / "linked", apps / "alpha" / "skills" / "linked")
+        make_dir_link(second / "linked", fallback / "linked")
+        config = KiroCrewConfig()
+        config.skills.extra_paths = [str(second)]
+        loader = _settled(
+            opened(
+                SkillsLoader(
+                    skills_path=first,
+                    install_builtins=False,
+                    config=config,
+                )
+            )
+        )
+        via_alpha = [str(apps / "alpha" / "*" / "*" / "SKILL.md")]
+        [selected] = [
+            entry for entry in loader._scoped_entries(None, via_alpha) if entry.key == "linked"
+        ]
+        assert selected.path == first / "linked" / "SKILL.md"
+
+        self._relink(first / "linked", apps / "beta" / "skills" / "linked")
+
+        [selected] = [
+            entry for entry in loader._scoped_entries(None, via_alpha) if entry.key == "linked"
+        ]
+        assert selected.path == fallback / "linked" / "SKILL.md"
+
+    def test_an_external_mapping_skips_the_catalog_app_gate(self, tmp_path, monkeypatch, opened):
+        from kiro_crew.skills import SkillsLoader
+
+        external = tmp_path / "external"
+        _skill(external, "solo")
+        loader = _settled(
+            opened(
+                SkillsLoader(
+                    skills_path=tmp_path / "empty",
+                    install_builtins=False,
+                )
+            )
+        )
+        monkeypatch.setattr(loader, "_get_disabled_app_names", lambda: frozenset({"mapped"}))
+        only = [str(external / "*" / "SKILL.md")]
+        [entry] = loader._scoped_entries(None, only)
+        assert entry.key.startswith("mapped/")
+        assert "body" in (loader.read_scoped_skill(entry.key, only=only) or "")
+
+    def test_a_retargeted_link_is_seen_after_the_rebuild(self, tmp_path, monkeypatch, opened):
+        loader, root, apps = self._loader(tmp_path, monkeypatch, opened)
+        via_alpha = [str(apps / "alpha" / "*" / "*" / "SKILL.md")]
+        via_beta = [str(apps / "beta" / "*" / "*" / "SKILL.md")]
+        assert "linked" in self._keys(loader, via_alpha)
+        assert "linked" not in self._keys(loader, via_beta)
+        self._relink(root / "linked", apps / "beta" / "skills" / "linked")
+        self._rebuild(loader)
+        assert "linked" not in self._keys(loader, via_alpha)
+        assert "linked" in self._keys(loader, via_beta)
+
+    def test_a_link_moved_out_of_a_disabled_app_is_seen_after_the_rebuild(
+        self, tmp_path, monkeypatch, opened
+    ):
+        loader, root, apps = self._loader(tmp_path, monkeypatch, opened)
+        every = [str(root / "*" / "SKILL.md")]
+        assert self._keys(loader, every) == ["linked", "plain-one", "plain-two"]
+        _skill(apps / "other" / "skills", "app-owned")
+        self._relink(root / "app-owned", apps / "other" / "skills" / "app-owned")
+        self._rebuild(loader)
+        assert self._keys(loader, every) == ["app-owned", "linked", "plain-one", "plain-two"]
+
+    def test_a_changed_disabled_set_is_applied_on_the_same_list(
+        self, tmp_path, monkeypatch, opened
+    ):
+        loader, root, _apps = self._loader(tmp_path, monkeypatch, opened)
+        every = [str(root / "*" / "SKILL.md")]
+        assert self._keys(loader, every) == ["linked", "plain-one", "plain-two"]
+        monkeypatch.setattr(loader, "_get_disabled_app_names", lambda: frozenset({"alpha"}))
+        assert self._keys(loader, every) == ["app-owned", "plain-one", "plain-two"]
+
+    def test_a_removed_skill_leaves_after_the_rebuild(self, tmp_path, monkeypatch, opened):
+        loader, root, _apps = self._loader(tmp_path, monkeypatch, opened)
+        every = [str(root / "*" / "SKILL.md")]
+        assert "plain-two" in self._keys(loader, every)
+        (root / "plain-two" / "SKILL.md").unlink()
+        (root / "plain-two").rmdir()
+        self._rebuild(loader)
+        assert self._keys(loader, every) == ["linked", "plain-one"]
+
+    def test_only_the_served_list_is_kept(self, tmp_path, monkeypatch, opened):
+        loader, root, _apps = self._loader(tmp_path, monkeypatch, opened)
+        every = [str(root / "*" / "SKILL.md")]
+        self._keys(loader, every)
+        first = [memo.rows for memo in loader._scoped_memo.values()]
+        self._rebuild(loader)
+        self._keys(loader, every)
+        kept = [memo.rows for memo in loader._scoped_memo.values()]
+        assert len(first) == len(kept) == 1 and kept[0] is not first[0]
+
+    def test_an_oversized_catalog_is_scoped_uncached(self, tmp_path, monkeypatch, opened):
+        from kiro_crew.skill_runtime import catalog
+
+        loader, root, _apps = self._loader(tmp_path, monkeypatch, opened)
+        monkeypatch.setattr(catalog, "_VISIBLE_MEMO_MAX_ROWS", 1)
+        every = [str(root / "*" / "SKILL.md")]
+        assert self._keys(loader, every) == ["linked", "plain-one", "plain-two"]
+        assert loader._scoped_memo == {}
 
 
 class TestLastMessagePreview:

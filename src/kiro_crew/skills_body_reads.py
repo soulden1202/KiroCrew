@@ -881,6 +881,17 @@ def _read_exact_key(
         (entry for entry in self._scoped_entries(project_dir, only) if entry[0] == key), None
     )
     confined = entry is not None and entry.project_root is not None
+    if entry is not None and only is not None:
+        from kiro_crew.skill_runtime import scoped_memo
+
+        if not scoped_memo.mapped_entry_still_allowed(
+            self,
+            entry,
+            only,
+            project_dir,
+            app_gates=scoped_memo.entry_app_gates(self, entry, project_dir),
+        ):
+            return _ExactRead(None, SKILL_READ_OUTSIDE_SCOPE, confined)
     reasons: list[str] = []
     if entry is None:
         content = self._exact_read_while_building(
