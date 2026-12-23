@@ -621,12 +621,6 @@ async def _send_abort_for_session(self: SessionLifecycleService, key: str, sessi
     logger = self._deps.logger
     try:
         target = session.provider.runtime_abort_target()
-        if target is not None:
-            # Its sub-agents that share a process die with it, and their stubs
-            # carry their own tokens: the abort names those too. When they cannot
-            # all be named, it covers the whole process, as before.
-            tokens = _shared_child_tokens(self, key)
-            target = target.process_wide() if tokens is None else target.with_sessions(tokens)
 
         if target is not None:
             # Audit at the decision point: downstream logging happens only
@@ -644,9 +638,14 @@ async def _send_abort_for_session(self: SessionLifecycleService, key: str, sessi
                 )
             except Exception:  # pragma: no cover - audit cannot block kill
                 logger.debug("SEL audit for abort initiation failed", exc_info=True)
+            # Its sub-agents that share a process die with it, and their stubs
+            # carry their own tokens: the abort names those too, and covers the
+            # whole process when they cannot all be named (``None``). The target
+            # itself is handed on unopened.
             self._deps.schedule_runtime_abort(
                 target,
                 reason=f"hard-stop session={key}",
+                sessions=_shared_child_tokens(self, key),
             )
         else:
             logger.warning(
